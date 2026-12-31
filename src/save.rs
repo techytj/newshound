@@ -8,6 +8,8 @@ pub struct Slot {
     pub seed: u64,
     pub theme: usize,
     pub issue: u32,
+    /// an extra puzzle's size, as one of the three daily ones
+    pub kind: usize,
     /// the words the puzzle was made from (none in a save from version 0.1)
     pub pool: Vec<String>,
     pub found: Vec<usize>,
@@ -26,7 +28,7 @@ pub struct Slot {
     pub named: bool,
 }
 
-/// Each of the three editions keeps its own game in progress.
+/// Each of the three daily puzzles keeps its own game in progress, and so does the extra one.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Save {
@@ -35,8 +37,14 @@ pub struct Save {
     pub best: [Option<f32>; 3],
     pub times: [Option<f32>; 3],
     pub solved: [u32; 3],
+    /// the day each edition was last solved
+    pub done: [String; 3],
     pub level: usize,
     pub issue: u32,
+    /// the extra puzzle being played, and how many have been solved (on their own, so that an
+    /// older version can still read the rest)
+    pub extra: Option<Slot>,
+    pub extras: u32,
     pub muted: bool,
     /// every word and missing word seen, and every theme, the latest last, so that new
     /// puzzles can rest them
@@ -53,6 +61,13 @@ impl Save {
         })
     }
 
+    pub fn game(&self, level: usize) -> &Option<Slot> {
+        self.slots.get(level).unwrap_or(&self.extra)
+    }
+    pub fn game_mut(&mut self, level: usize) -> &mut Option<Slot> {
+        self.slots.get_mut(level).unwrap_or(&mut self.extra)
+    }
+
     pub fn store(&self) {
         platform::write_save(&serde_json::to_string(self).unwrap());
     }
@@ -66,5 +81,18 @@ mod tests {
         let s: super::Save = serde_json::from_str(old).unwrap();
         let slot = s.slots[0].as_ref().unwrap();
         assert!(slot.pool.is_empty() && slot.found == [1, 4] && s.best[1] == Some(55.0) && s.muted);
+    }
+
+    /// If a new version won't start on the web, the one before it comes back, and has to be able
+    /// to read what the new one saved: three daily puzzles, never four.
+    #[test]
+    fn the_version_before_can_read_it() {
+        let s = super::Save { extra: Some(Default::default()), level: 3, ..Default::default() };
+        let j: serde_json::Value = serde_json::to_value(&s).unwrap();
+        for k in ["slots", "best", "times", "solved"] {
+            assert_eq!(j[k].as_array().unwrap().len(), 3);
+        }
+        let back: super::Save = serde_json::from_value(j).unwrap();
+        assert!(back.game(3).is_some() && back.game(2).is_none());
     }
 }

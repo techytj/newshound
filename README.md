@@ -18,13 +18,13 @@ That isn't the end of it. The letters nobody circled spell one more word, to do 
 
 Drag from the first letter of a word to the last, or click the first letter and then the last. Right-click or Esc cancels. On a touch screen, the letters you've covered are spelled out large at the top of the page, clear of your hand.
 
-| Edition | Grid | Words | Missing word |
+| Daily puzzle | Grid | Words | Missing word |
 |---|---|---|---|
 | Morning | 8 x 8 | 8 to 13 | 5 to 7 letters |
 | Evening | 10 x 10 | 12 to 19 | 7 to 9 letters |
-| Sunday | 12 x 12 | 16 to 26 | 8 to 10 letters |
+| Big | 12 x 12 | 16 to 26 | 8 to 10 letters |
 
-In every edition, words can run across, down or along a diagonal, forwards or backwards. There are 124 themes, about 5,500 different words and 2,700 missing words, each with its own riddle. The game remembers what it has shown you: a missing word only comes back once you have seen the others, and a theme or a word rests as long as it can.
+In every puzzle, words can run across, down or along a diagonal, forwards or backwards. There are 124 themes, about 5,500 different words and 2,700 missing words, each with its own riddle. The game remembers what it has shown you: a missing word only comes back once you have seen the others, and a theme or a word rests as long as it can.
 
 The themes are in `assets/themes.txt`; `cargo test --release -- --ignored --nocapture` plays eighteen months and counts what comes round again.
 
@@ -32,9 +32,11 @@ Can't find a word? Press Hint, then tap that word in the list: a blue ring shows
 
 ![A hint](docs/hint.png)
 
-When the list is done, tap each letter that isn't in a word (or sweep over several). Then a box opens: tap the letters in order, drag them about, or type. Stuck there? The first hint is a riddle, and each one after that puts a letter in its place.
+When the list is done, every letter that belongs to a word is shaded. Tap each letter that isn't in a word (or sweep over several). Then a box opens: tap the letters in order, drag them about, or type. Stuck there? The first hint is a riddle, and each one after that puts a letter in its place.
 
-Each edition keeps its own game in progress. Keys: `1` `2` `3` switch edition, `C` gives a hint, `N` prints a new edition, `M` turns sound on or off, `F11` is full screen.
+There is one of each a day. Solve it and it gets a tick, and says "Complete for Today" until midnight. The Evening puzzle opens at 6 PM and closes at midnight, by the clock on your device; one you haven't finished waits for the next evening. **New Puzzle** is for when that isn't enough: a random puzzle of any size, as many as you like.
+
+Each keeps its own game in progress. Keys: `1` `2` `3` are the daily puzzles, `C` gives a hint, `N` is a new puzzle, `M` turns sound on or off, `F11` is full screen.
 
 The game was called Newshound before version 0.4. The program, its packages and its folders still are, so a new version goes in over the old one and finds your games.
 

@@ -48,6 +48,17 @@ pub fn date(fmt: &str) -> String {
     }
 }
 
+/// The player's own day.
+pub fn today() -> String {
+    crate::arg("--day").unwrap_or_else(|| date("%Y-%m-%d"))
+}
+
+/// From six o'clock until midnight, by the player's own clock.
+pub fn evening() -> bool {
+    let hour = crate::arg("--hour").unwrap_or_else(|| date("%H"));
+    hour.parse::<u32>().is_ok_and(|h| h >= 18)
+}
+
 /// A phone or tablet: a finger, a dense screen and a small graphics chip.
 pub const HANDHELD: bool = cfg!(any(target_os = "android", target_arch = "wasm32"));
 

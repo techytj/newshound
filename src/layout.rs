@@ -35,6 +35,17 @@ pub struct Lay {
 }
 
 const LEVELS: [Btn; 3] = [Btn::Level(0), Btn::Level(1), Btn::Level(2)];
+const FOUR: [Btn; 4] = [Btn::Clue, Btn::Sound, Btn::Press, Btn::New];
+
+/// The second row where space is short: each as wide as its words need.
+fn four(r: Rect, gap: f32) -> [(Btn, Rect); 4] {
+    let mut x = r.x;
+    [0, 1, 2, 3].map(|i| {
+        let w = (r.w - 3.0 * gap) * [0.19, 0.25, 0.25, 0.31][i];
+        x += w + gap;
+        (FOUR[i], Rect::new(x - w - gap, r.y, w, r.h))
+    })
+}
 
 impl Lay {
     pub fn new(w: f32, h: f32, n: usize) -> Lay {
@@ -62,13 +73,18 @@ impl Lay {
         // (never too small for a finger: this is also a tablet on its side)
         let bh1 = if full { 44.0f32.max(50.0 * u) } else { 34.0f32.max(30.0 * u) };
         let bg = 7.0 * u;
-        let rows: &[&[Btn]] = if full { &[&LEVELS, &[Btn::Clue, Btn::Sound, Btn::Press], &[Btn::New]] } else { &[&LEVELS, &[Btn::Clue, Btn::Sound, Btn::Press, Btn::New]] };
+        let rows: &[&[Btn]] = if full { &[&LEVELS, &[Btn::Clue, Btn::Sound, Btn::Press], &[Btn::New]] } else { &[&LEVELS, &FOUR] };
         let by = h - m - rows.len() as f32 * (bh1 + bg) + bg;
         let mut buttons = vec![];
         for (j, row) in rows.iter().enumerate() {
+            let y = by + j as f32 * (bh1 + bg);
+            if row.len() == 4 {
+                buttons.extend(four(Rect::new(rx, y, rw, bh1), bg));
+                continue;
+            }
             let bw = (rw - bg * (row.len() - 1) as f32) / row.len() as f32;
             for (i, b) in row.iter().enumerate() {
-                buttons.push((*b, Rect::new(rx + i as f32 * (bw + bg), by + j as f32 * (bh1 + bg), bw, bh1)));
+                buttons.push((*b, Rect::new(rx + i as f32 * (bw + bg), y, bw, bh1)));
             }
         }
         let grid = Rect::new(gx, top + title_h, side, side);
@@ -101,17 +117,8 @@ impl Lay {
         let grid = Rect::new((w - side) / 2.0, top + title_h, side, side);
         let wy = grid.y + side + 14.0 * u;
         let bw = (cw - 2.0 * bg) / 3.0;
-        let buttons = [Btn::Level(0), Btn::Level(1), Btn::Level(2), Btn::Clue, Btn::Sound, Btn::Press, Btn::New]
-            .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                if i < 3 {
-                    return (*b, Rect::new(m + i as f32 * (bw + bg), by, bw, bh));
-                }
-                let w4 = (cw - 3.0 * bg) / 4.0;
-                (*b, Rect::new(m + (i - 3) as f32 * (w4 + bg), by + bh + bg, w4, bh))
-            })
-            .collect();
+        let mut buttons: Vec<_> = LEVELS.iter().enumerate().map(|(i, b)| (*b, Rect::new(m + i as f32 * (bw + bg), by, bw, bh))).collect();
+        buttons.extend(four(Rect::new(m, by + bh + bg, cw, bh), bg));
         Lay {
             w, u, mast, strip, grid, buttons,
             title: Rect::new(m, top, cw, title_h),

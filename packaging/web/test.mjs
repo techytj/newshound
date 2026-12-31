@@ -7,6 +7,13 @@ import fs from "node:fs"; import http from "node:http"; import os from "node:os"
 const ROOT = path.resolve(import.meta.dirname, "../.."), SITE = ROOT + "/target/web", SHOTS = process.argv[2];
 const BROWSER = process.env.BROWSER || "/opt/brave.com/brave/brave-browser";
 const W = fs.mkdtempSync(path.join(os.tmpdir(), "newshound-web-"));
+// stopped early: close the browsers and leave nothing behind
+const groups = new Set();
+for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, () => {
+  for (const g of groups) try { process.kill(-g, "SIGKILL"); } catch {}
+  fs.rmSync(W, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  process.exit(1);
+});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 25000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) { const v = await f(); if (v) return v; } return null; };
 
@@ -46,7 +53,7 @@ const browser = async (name) => {
   const b = {
     async start() {
       fs.rmSync(prof + "/DevToolsActivePort", { force: true });
-      ps = spawn(BROWSER, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--mute-audio", "about:blank"], { stdio: "ignore", detached: true });
+      ps = spawn(BROWSER, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--mute-audio", "about:blank"], { stdio: "ignore", detached: true }); groups.add(ps.pid);
       const port = await until(() => fs.existsSync(prof + "/DevToolsActivePort") && fs.readFileSync(prof + "/DevToolsActivePort", "utf8").split("\n")[0]);
       const t = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === "page"));
       ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r));
@@ -56,7 +63,7 @@ const browser = async (name) => {
     },
     send,
     size: (w, h) => send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: true }),
-    async stop() { await Promise.race([send("Browser.close"), sleep(2000)]); try { process.kill(-ps.pid); } catch {} await sleep(400); },
+    async stop() { await Promise.race([send("Browser.close"), sleep(2000)]); try { process.kill(-ps.pid); } catch {} groups.delete(ps.pid); await sleep(400); },
     ev: async (e) => (await send("Runtime.evaluate", { expression: e, awaitPromise: true })).result?.value,
     // open the address; which copy came up, or why nothing did
     async open(url) {
@@ -66,6 +73,17 @@ const browser = async (name) => {
       await until(() => b.ev('document.readyState==="complete"'));
       const up = await until(() => b.ev('!!document.getElementById("glcanvas") && !document.getElementById("splash")'), 9000);
       return (up ? "" : "stuck ") + (await b.ev('window.MARK || (document.getElementById("glcanvas") ? "v1" : document.body.innerText)'));
+    },
+    // make it this hour of the day where the player is
+    async hour(h) {
+      const u = new Date().getUTCHours(); let o = h - u; if (o < -12) o += 24; if (o > 14) o -= 24;
+      await send("Emulation.setTimezoneOverride", { timezoneId: o ? `Etc/GMT${o > 0 ? "-" : "+"}${Math.abs(o)}` : "Etc/GMT" });
+    },
+    // the colour of the paper in the corners of squares on the screen: [x, y, size]
+    async paper(at) {
+      const png = (await send("Page.captureScreenshot")).data;
+      return JSON.parse(await b.ev(`(async()=>{const i=new Image();i.src="data:image/png;base64,${png}";await i.decode();const c=document.createElement("canvas");c.width=i.width;c.height=i.height;const x=c.getContext("2d");x.drawImage(i,0,0);const k=i.width/innerWidth;
+        return JSON.stringify(${JSON.stringify(at)}.map(([X,Y,S])=>{const t=[];for(const a of[-1,1])for(const b of[-1,1]){const d=x.getImageData((X+a*S*.40)*k-2,(Y+b*S*.40)*k-2,4,4).data;for(let q=0;q<d.length;q+=4)t.push(d[q+2])}t.sort((a,b)=>a-b);return t[t.length>>1]}))})()`));
     },
     kept: () => until(() => b.ev("document.getElementById('glcanvas').dataset.kept")),
     async key(code, key) { for (const type of ["keyDown", "keyUp"]) { await send("Input.dispatchKeyEvent", { type, code, key, windowsVirtualKeyCode: key.length > 1 ? 13 : key.toUpperCase().charCodeAt(0) }); await sleep(120); } },
@@ -142,6 +160,32 @@ const tests = {
     is("the word under the finger", await until(() => save("slots[0].clues.join()")), "1"); await b.shot("hint-3");
     await tap(65, 799); await tap(65, 799); await tap(60, 495); is("cancelled", await save("slots[0].clues.join()"), "1");
   },
+  async "one of each a day"(b, s, is) {
+    const save = (k) => b.ev(`JSON.parse(localStorage.getItem("newshound-save")).${k}`);
+    const edit = async (js) => { await b.send("Page.navigate", { url: s.url + "edition.json" }); await sleep(500); await b.ev(`(()=>{const v=JSON.parse(localStorage.getItem("newshound-save"));${js};localStorage.setItem("newshound-save",JSON.stringify(v));localStorage.setItem("newshound-save-at",Date.now()+1e6)})()`); };
+    const touch = (type, x, y) => b.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+    const tap = async (x, y) => { await touch("touchStart", x, y); await sleep(200); await touch("touchEnd"); await sleep(700); };
+    const today = () => b.ev(`(d=>[d.getFullYear(),d.getMonth()+1,d.getDate()].map(n=>String(n).padStart(2,"0")).join("-"))(new Date())`);
+    await b.size(390, 844); await b.hour(10);
+    is("opens", await b.open(s.url), "v1"); await sleep(1500);
+    await tap(199, 750); await b.shot("day-1"); is("no evening puzzle at ten", await save("level"), 0); is("none made", await save("slots[1]"), null);
+    const day = await today(), first = await save("issue");
+    const solve = `const p=v.slots[0];p.found=p.words.map((_,i)=>i);p.named=true;v.solved[0]=1;v.level=0;`;
+    await edit(solve + `v.done=["${day}","",""]`); await b.open(s.url); await sleep(1500); await b.shot("day-2");
+    await tap(78, 750); is("solved today: it stays", await save("issue"), first); is("and stays solved", await save("slots[0].named"), true);
+    await edit(solve + `v.done=["2020-01-01","",""]`); await b.open(s.url); await sleep(1500);
+    is("solved another day: a new one", await until(() => save("issue")), first + 1); is("not begun", await save("slots[0].found.length"), 0);
+    await b.hour(20); await b.open(s.url); await sleep(1500); await tap(199, 750); await b.shot("day-3"); is("an evening puzzle at eight", await until(() => save("level")), 1);
+    // new puzzles: as many as you like, and the daily ones are left alone
+    const daily = await save("slots.map(q=>q&&q.issue).join()"), N = [325, 799], sizes = new Set();
+    await tap(...N); await b.shot("day-4"); is("a new puzzle", await until(() => save("extra.issue")), first + 3); is("on its own page", await save("level"), 3);
+    for (let i = 0; i < 9 && sizes.size < 2; i++) { sizes.add(await save("extra.grid.length")); await tap(...N); }
+    is("another and another, of more than one size", sizes.size, 2);
+    const mine = await save("extra.issue"); await tap(78, 750); await tap(...N); is("back to the one that was begun", await save("extra.issue"), mine);
+    is("the daily ones are left alone", await save("slots.map(q=>q&&q.issue).join()"), daily);
+    await tap(199, 750); is("back to the evening", await until(() => save("level")), 1);
+    await b.hour(9); await b.open(s.url); await sleep(1500); is("next morning", await until(async () => (await save("level")) === 0 ? "morning" : 0), "morning"); is("the evening one is kept", await save("slots[1].grid.length"), 100);
+  },
   async "the missing word"(b, s, is) {
     const slot = {"seed":1798734061449686,"theme":0,"issue":1,"grid":"GPLHCWBCNTARIDAAHUSRNAGERMBAEEGWHCAOMIREPNTKELPONFLSHIPWRECKAPORTHOLEKNAUFOGHORNKTSCOMPASSILECAPTAIN","words":[["CABIN",[4,0],[8,4]],["CAPTAIN",[3,9],[9,9]],["COMPASS",[3,8],[9,8]],["CRAB",[3,3],[6,0]],["DECK",[3,1],[3,4]],["FOGHORN",[3,7],[9,7]],["GANGPLANK",[0,0],[0,8]],["HAMMOCK",[3,0],[9,6]],["KELP",[3,4],[6,4]],["LIGHTHOUSE",[2,0],[2,9]],["MAST",[6,3],[9,0]],["PIER",[6,4],[9,1]],["PORTHOLE",[1,6],[8,6]],["PRAWN",[1,0],[1,4]],["REEF",[9,1],[9,4]],["ROPE",[4,2],[7,5]],["SHIPWRECK",[1,5],[9,5]],["WHARF",[5,0],[9,4]]],"secret":"NAUTICAL","found":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17],"clues":[],"secs":40};
     const save = JSON.stringify({ slots: [null, slot, null], best: [null, 61, null], level: 1, issue: 1, muted: true });
@@ -150,11 +194,20 @@ const tests = {
     const type = async (word) => { for (const c of word) { await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: c, code: "Key" + c, text: c, windowsVirtualKeyCode: c.charCodeAt(0) }); await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: c, code: "Key" + c, windowsVirtualKeyCode: c.charCodeAt(0) }); await sleep(90); } };
     await b.open(s.url + "edition.json").catch(() => {});
     await b.ev(`localStorage.setItem("newshound-save",${JSON.stringify(save)});localStorage.setItem("newshound-save-at",Date.now()+1e6)`);
+    await b.hour(20);
     is("opens", await b.open(s.url), "v1"); await sleep(1500); await b.shot("missing-1");
     const tap = async (i) => { const at = [112 + ((i % 10) + 0.5) * 59.57, 188 + (Math.floor(i / 10) + 0.5) * 59.57]; await touch("touchStart", ...at); await sleep(150); await touch("touchEnd"); await sleep(150); };
     const covered = new Set(slot.words.flatMap(([w, a, z]) => [...w].map((_, k) => a[0] + Math.sign(z[0] - a[0]) * k + 10 * (a[1] + Math.sign(z[1] - a[1]) * k))));
     const spare = [...slot.grid].map((_, i) => i).filter((i) => !covered.has(i));
     await tap([...covered][0]); await tap(spare[0]); is("a circled letter doesn't count", await until(() => kept("slots[1].spare.join()")), String(spare[0]));
+    await sleep(900);
+    { // every letter of every word is shaded, also the one tapped by mistake, and the rest are not
+      const sq = (i) => [112 + ((i % 10) + 0.5) * 59.57, 188 + (Math.floor(i / 10) + 0.5) * 59.57, 59.57];
+      const all = [...slot.grid].map((_, i) => i).filter((i) => i !== spare[0]), blue = await b.paper(all.map(sq));
+      const dark = all.filter((_, k) => blue[k] < 185);
+      is("shaded letters", dark.join(), all.filter((i) => covered.has(i)).join());
+      if (process.env.SHADES) console.log(all.map((i, k) => (covered.has(i) ? "" : "*") + blue[k]).join(" "));
+    }
     for (const i of spare.slice(1)) await tap(i);
     is("letters picked up", await until(() => kept("slots[1].spare.length")), slot.secret.length);
     await sleep(2500); await b.shot("missing-2");

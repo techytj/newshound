@@ -49,7 +49,7 @@ pub const LEVELS: [Level; 3] = [
         old: (13, 12, 4),
     },
     Level {
-        name: "Sunday",
+        name: "Big",
         size: 12,
         words: (16, 26),
         secret: (8, 10),
