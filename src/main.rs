@@ -578,10 +578,13 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
     rule(st.x, st.bottom(), st.right(), st.bottom(), 0.9 * u);
     let ss = if l.broad { 18.0 } else { 13.0 } * u;
     let sy = st.y + 3.4 * u + (st.h - 3.4 * u) / 2.0 + ss * 0.31;
-    p.t(&format!("No. {}", g.slot().issue), st.x + 2.0 * u, sy, ss, F::Reg, INK);
-    p.tc(&platform::date(if l.broad { "%A, %B %-d, %Y" } else { "%a, %b %-d, %Y" }), mid, sy, ss, F::Bold, INK);
     let about = format!("Theme: {}", themes()[g.slot().theme].name);
-    p.tr(&about, st.right() - 2.0 * u, sy, p.fit(&about, st.w * 0.36, ss, F::Reg), F::Reg, INK);
+    let date = platform::date(if l.broad { "%A, %B %-d, %Y" } else { "%a, %b %-d, %Y" });
+    p.t(&format!("No. {}", g.slot().issue), st.x + 2.0 * u, sy, ss, F::Reg, INK);
+    p.tc(&date, mid, sy, ss, F::Bold, INK);
+    // the theme gets what is left beside the date, and a long one is written smaller
+    let room = st.right() - 2.0 * u - (mid + p.w(&date, ss, F::Bold) / 2.0 + 8.0 * u);
+    p.tr(&about, st.right() - 2.0 * u, sy, p.fit(&about, room, ss, F::Reg), F::Reg, INK);
 
     if l.broad {
         let x = (l.grid.right() + l.words.x) / 2.0;
