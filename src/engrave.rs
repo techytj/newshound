@@ -573,49 +573,55 @@ fn scene(id: usize, x: f32, y: f32) -> Ink {
 }
 
 /// `w`, `h` in texture pixels, `period` the distance between cut lines, also in pixels.
-pub fn pixels(id: usize, w: usize, h: usize, period: f32) -> Vec<u8> {
+pub fn pixels(id: usize, mirror: bool, w: usize, h: usize, period: f32) -> Vec<u8> {
     let mut px = vec![255u8; w * h * 4];
     // wide or narrow, always keep the middle 2.9 x 2 of the scene in view
     let s = (2.0 / h as f32).min(3.3 / w as f32).max((2.0 / h as f32).min(2.9 / w as f32));
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let threads = if cfg!(target_arch = "wasm32") { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()).min(16) };
     let rows = h.div_ceil(threads);
-    std::thread::scope(|sc| {
-        for (t, chunk) in px.chunks_mut(rows * w * 4).enumerate() {
-            sc.spawn(move || {
-                for (i, p) in chunk.chunks_mut(4).enumerate() {
-                    let (px, py) = ((i % w) as f32, (t * rows + i / w) as f32);
-                    let mut v = 0.0;
-                    for (ox, oy) in [(0.25, 0.25), (0.75, 0.75)] {
-                        let x = (px + ox - w as f32 / 2.0) * s;
-                        let y = (py + oy - h as f32 / 2.0) * s;
-                        let k = scene(id, x, y);
-                        let dark = 1.0 - k.l.clamp(0.0, 1.0);
-                        // a hand never cuts quite straight or quite even
-                        let c = k.c / s + 1.3 * noise(px * 0.02, py * 0.02) * period * 0.5;
-                        let line = |c: f32, d: f32| {
-                            let tri = ((c / period).rem_euclid(1.0) - 0.5).abs() * 2.0;
-                            smooth(d + 0.9 / period, d - 0.9 / period, tri)
-                        };
-                        let d = dark * 1.02 + 0.10 * (noise(px * 0.15, py * 0.15) - 0.5);
-                        let mut ink = if dark < 0.05 { 0.0 } else if dark > 0.965 { 1.0 } else { line(c, d.min(0.86)) };
-                        // cross-hatch the deep shade
-                        if dark > 0.55 && dark <= 0.965 {
-                            ink = f32::max(ink, line((px - py) * 0.75, (dark - 0.55) * 1.1));
-                        }
-                        v += ink * 0.5;
-                    }
-                    p[0] = (255.0 - v * 229.0) as u8;
-                    p[1] = (255.0 - v * 231.0) as u8;
-                    p[2] = (255.0 - v * 233.0) as u8;
+    let cut = |t: usize, chunk: &mut [u8]| {
+        for (i, p) in chunk.chunks_mut(4).enumerate() {
+            let (px, py) = ((i % w) as f32, (t * rows + i / w) as f32);
+            let mut v = 0.0;
+            for (ox, oy) in [(0.25, 0.25), (0.75, 0.75)] {
+                let x = (px + ox - w as f32 / 2.0) * if mirror { -s } else { s };
+                let y = (py + oy - h as f32 / 2.0) * s;
+                let k = scene(id, x, y);
+                let dark = 1.0 - k.l.clamp(0.0, 1.0);
+                // a hand never cuts quite straight or quite even
+                let c = k.c / s + 1.3 * noise(px * 0.02, py * 0.02) * period * 0.5;
+                let line = |c: f32, d: f32| {
+                    let tri = ((c / period).rem_euclid(1.0) - 0.5).abs() * 2.0;
+                    smooth(d + 0.9 / period, d - 0.9 / period, tri)
+                };
+                let d = dark * 1.02 + 0.10 * (noise(px * 0.15, py * 0.15) - 0.5);
+                let mut ink = if dark < 0.05 { 0.0 } else if dark > 0.965 { 1.0 } else { line(c, d.min(0.86)) };
+                // cross-hatch the deep shade
+                if dark > 0.55 && dark <= 0.965 {
+                    ink = f32::max(ink, line((px - py) * 0.75, (dark - 0.55) * 1.1));
                 }
-            });
+                v += ink * 0.5;
+            }
+            p[0] = (255.0 - v * 229.0) as u8;
+            p[1] = (255.0 - v * 231.0) as u8;
+            p[2] = (255.0 - v * 233.0) as u8;
         }
-    });
+    };
+    if threads == 1 {
+        cut(0, &mut px);
+    } else {
+        std::thread::scope(|sc| {
+            for (t, chunk) in px.chunks_mut(rows * w * 4).enumerate() {
+                let cut = &cut;
+                sc.spawn(move || cut(t, chunk));
+            }
+        });
+    }
     px
 }
 
-pub fn engrave(id: usize, w: usize, h: usize, period: f32) -> Texture2D {
-    let t = Texture2D::from_rgba8(w as u16, h as u16, &pixels(id, w, h, period));
+pub fn engrave(id: usize, mirror: bool, w: usize, h: usize, period: f32) -> Texture2D {
+    let t = Texture2D::from_rgba8(w as u16, h as u16, &pixels(id, mirror, w, h, period));
     t.set_filter(FilterMode::Linear);
     t
 }

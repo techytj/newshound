@@ -149,7 +149,7 @@ pub fn frame(r: Rect, t: f32) {
 /// A waxy stroke through the points, pressing harder and softer as it goes.
 fn stroke(pts: &[Vec2], w: f32, seed: f32, c: Color) {
     for (i, p) in pts.windows(2).enumerate() {
-        let t = w * (0.72 + 0.55 * noise(i as f32 * 0.11, seed));
+        let t = w * (0.72 + 0.55 * noise(i as f32 * 0.065, seed));
         draw_line(p[0].x, p[0].y, p[1].x, p[1].y, t, c);
         draw_circle(p[1].x, p[1].y, t / 2.0, c);
     }
@@ -163,7 +163,7 @@ pub fn circle_word(a: Vec2, b: Vec2, r: f32, w: f32, seed: f32, k: f32) {
     let half = std::f32::consts::PI * r;
     let per = 2.0 * len + 2.0 * half;
     let start = len * 0.18;
-    let n = (per / (r * 0.22)) as usize + 8;
+    let n = (per / (r * 0.13)) as usize + 8;
     let total = per * 1.07;
     let pts: Vec<Vec2> = (0..=n)
         .take_while(|&i| i as f32 / n as f32 <= k)

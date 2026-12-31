@@ -114,8 +114,7 @@ void main() {
 }"#;
 
 pub struct Shaders {
-    /// one for each sheet that can be on the desk at once: they can't share textures
-    pub paper: [Material; 3],
+    pub paper: Material,
     pub desk: Material,
     pub shadow: Material,
 }
@@ -123,18 +122,18 @@ pub struct Shaders {
 impl Shaders {
     pub fn load() -> Self {
         use miniquad::{BlendFactor, BlendState, BlendValue, Equation, PipelineParams};
-        let make = |body: &str, textures: Vec<String>| {
+        let make = |body: &str, textures: Vec<String>, mix: bool| {
             let blend = BlendState::new(Equation::Add, BlendFactor::Value(BlendValue::SourceAlpha), BlendFactor::OneMinusValue(BlendValue::SourceAlpha));
             load_material(
                 ShaderSource::Glsl { vertex: VS, fragment: &format!("{NOISE}{body}") },
                 MaterialParams {
-                    pipeline_params: PipelineParams { color_blend: Some(blend), ..Default::default() },
+                    pipeline_params: PipelineParams { color_blend: mix.then_some(blend), ..Default::default() },
                     uniforms: vec![UniformDesc::new("Res", UniformType::Float2), UniformDesc::new("Seed", UniformType::Float1)],
                     textures,
                 },
             )
             .expect("shader")
         };
-        Shaders { paper: [0; 3].map(|_| make(PAPER, vec!["Marks".into()])), desk: make(DESK, vec![]), shadow: make(SHADOW, vec![]) }
+        Shaders { paper: make(PAPER, vec!["Marks".into()], false), desk: make(DESK, vec![], false), shadow: make(SHADOW, vec![], true) }
     }
 }

@@ -1,0 +1,22 @@
+Name:           newshound
+Version:        %{ver}
+Release:        1
+Summary:        A word search printed like an old newspaper
+License:        LicenseRef-Newshound AND OFL-1.1
+URL:            https://github.com/techytj/newshound
+ExclusiveArch:  x86_64
+AutoReqProv:    no
+Requires:       alsa-lib, libglvnd-glx, libX11, libXi, libxkbcommon
+
+%description
+Every puzzle is the front page of a new edition, written and drawn on your own
+computer. Circle the hidden words with a red pencil.
+
+%install
+cp -a %{stage}/. %{buildroot}/
+
+%files
+/usr/bin/newshound
+/usr/share/applications/newshound.desktop
+/usr/share/icons/hicolor/*/apps/newshound.png
+/usr/share/doc/newshound

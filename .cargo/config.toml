@@ -1,0 +1,3 @@
+[target.wasm32-unknown-unknown]
+# (the browser side of the game supplies the sound and newshound_* imports)
+rustflags = ["-C", "link-arg=--allow-undefined", "-C", "target-feature=+simd128"]

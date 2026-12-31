@@ -189,35 +189,48 @@ impl Puzzle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editions::EDITIONS;
+    use crate::editions::{word_pool, DESKS};
 
     #[test]
     fn every_edition_prints() {
-        for e in &EDITIONS {
+        for theme in 0..DESKS.len() {
             for lv in 0..3 {
+                let mut recent = vec![];
                 for seed in 0..60 {
-                    let p = Puzzle::new(e.words, lv, seed);
-                    assert_eq!(p.words.len(), LEVELS[lv].words, "{}", e.headline);
+                    let pool = word_pool(theme, &recent, seed);
+                    let pool: Vec<&str> = pool.iter().map(|s| s.as_str()).collect();
+                    let p = Puzzle::new(&pool, lv, seed);
+                    assert_eq!(p.words.len(), LEVELS[lv].words);
                     assert!(p.grid.iter().all(|c| c.is_ascii_uppercase()));
                     for w in &p.words {
                         assert_eq!(p.count(&w.text), 1);
                         let d = ((w.b.0 - w.a.0).signum(), (w.b.1 - w.a.1).signum());
                         assert!(LEVELS[lv].dirs.contains(&d));
+                        recent.push(w.text.clone());
                     }
                 }
             }
         }
     }
 
+    /// Saved games from version 0.1 kept only a seed: it must still give the same grid.
+    #[test]
+    fn old_saves_keep_their_puzzle() {
+        let p = Puzzle::new(&DESKS[0].words[..26], 1, 7);
+        assert_eq!(&p.grid[..13], b"RJVPWWTAOOLPK");
+        assert_eq!(p.words[0].text, "BEACON");
+        assert_eq!(p.words[11].text, "WHARF");
+    }
+
     #[test]
     fn same_seed_same_puzzle() {
-        let e = &EDITIONS[0];
-        assert_eq!(Puzzle::new(e.words, 2, 9).grid, Puzzle::new(e.words, 2, 9).grid);
+        let w = DESKS[0].words;
+        assert_eq!(Puzzle::new(w, 2, 9).grid, Puzzle::new(w, 2, 9).grid);
     }
 
     #[test]
     fn drags_snap_and_find() {
-        let p = Puzzle::new(EDITIONS[1].words, 2, 4);
+        let p = Puzzle::new(DESKS[1].words, 2, 4);
         for (i, w) in p.words.iter().enumerate() {
             // a shaky hand, a third of a cell off
             let (dx, dy) = ((w.b.0 - w.a.0) as f32 + 0.3, (w.b.1 - w.a.1) as f32 - 0.3);

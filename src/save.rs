@@ -1,12 +1,15 @@
-//! Games in progress and records, kept in ~/.local/share/newshound.
+//! Games in progress and records.
+use crate::platform;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
 pub struct Slot {
     pub seed: u64,
     pub theme: usize,
     pub issue: u32,
+    /// the words the puzzle was made from (none in a save from version 0.1)
+    pub pool: Vec<String>,
     pub found: Vec<usize>,
     pub clues: Vec<usize>,
     pub secs: f32,
@@ -22,38 +25,31 @@ pub struct Save {
     pub level: usize,
     pub issue: u32,
     pub muted: bool,
-}
-
-fn dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("NEWSHOUND_DIR") {
-        return d.into();
-    }
-    let home = || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share");
-    std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(home).join("newshound")
+    /// words used lately, oldest first, so new puzzles can rest them
+    pub recent: Vec<String>,
 }
 
 impl Save {
     pub fn load() -> Save {
-        // the game's first name was Daily Seeker: bring those saves along
-        let old = dir().with_file_name("daily-seeker");
-        if std::env::var_os("NEWSHOUND_DIR").is_none() && old.exists() && !dir().exists() {
-            let _ = std::fs::rename(&old, dir());
-        }
-        let path = dir().join("save.json");
-        let Ok(text) = std::fs::read_to_string(&path) else { return Save::default() };
+        let Some(text) = platform::read_save() else { return Save::default() };
         serde_json::from_str(&text).unwrap_or_else(|_| {
-            // keep a file we can't read, rather than writing over it
-            let _ = std::fs::rename(&path, path.with_extension("json.bad"));
+            platform::set_aside_save();
             Save::default()
         })
     }
 
     pub fn store(&self) {
-        let d = dir();
-        let _ = std::fs::create_dir_all(&d);
-        let tmp = d.join("save.json.tmp");
-        if std::fs::write(&tmp, serde_json::to_string_pretty(self).unwrap()).is_ok() {
-            let _ = std::fs::rename(tmp, d.join("save.json"));
-        }
+        platform::write_save(&serde_json::to_string(self).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_first_version_save_still_opens() {
+        let old = r#"{"slots":[{"seed":9,"theme":2,"issue":3,"found":[1,4],"clues":[0],"secs":41.5},null,null],"best":[null,55.0,null],"solved":[0,1,0],"level":0,"issue":3,"muted":true}"#;
+        let s: super::Save = serde_json::from_str(old).unwrap();
+        let slot = s.slots[0].as_ref().unwrap();
+        assert!(slot.pool.is_empty() && slot.found == [1, 4] && s.best[1] == Some(55.0) && s.muted);
     }
 }

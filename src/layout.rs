@@ -15,10 +15,8 @@ pub enum Btn {
 
 pub struct Lay {
     pub w: f32,
-    pub h: f32,
     /// one unit of type: everything scales with it
     pub u: f32,
-    pub m: f32,
     pub mast: Rect,
     pub strip: Rect,
     pub title: Rect,
@@ -45,7 +43,7 @@ impl Lay {
 
     fn wide(w: f32, h: f32, n: usize) -> Lay {
         let full = h >= 520.0 && w >= 860.0;
-        let u = if full { (w / 1360.0).min(h / 860.0).clamp(0.62, 2.4) } else { (h / 400.0).clamp(0.72, 1.3) };
+        let u = if full { (w / 1360.0).min(h / 860.0).clamp(0.62, 4.0) } else { (h / 400.0).clamp(0.72, 1.3) };
         let m = if full { 34.0 } else { 14.0 } * u;
         let (mast_h, strip_h, title_h) = if full { (92.0 * u, 26.0 * u, 46.0 * u) } else { (38.0 * u, 18.0 * u, 30.0 * u) };
         let mast = Rect::new(m, m * 0.7, w - 2.0 * m, mast_h);
@@ -59,7 +57,8 @@ impl Lay {
         let gx = if full { m + lw + gap } else { m };
         let rx = gx + side + gap;
         let rw = w - m - rx;
-        let bh1 = if full { 36.0 * u } else { 34.0f32.max(30.0 * u) };
+        // (never too small for a finger: this is also a tablet on its side)
+        let bh1 = if full { 38.0f32.max(36.0 * u) } else { 34.0f32.max(30.0 * u) };
         let bg = 7.0 * u;
         let rows: &[&[Btn]] = if full { &[&LEVELS, &[Btn::Clue, Btn::Sound], &[Btn::New]] } else { &[&LEVELS, &[Btn::Clue, Btn::Sound, Btn::New]] };
         let by = h - m - rows.len() as f32 * (bh1 + bg) + bg;
@@ -74,7 +73,7 @@ impl Lay {
         let under = grid.y + side + 18.0 * u;
         let left = h - m - under;
         Lay {
-            w, h, u, m, mast, strip, grid, buttons,
+            w, u, mast, strip, grid, buttons,
             story: full.then(|| Rect::new(m, top, lw, bh)),
             words: Rect::new(rx, top, rw, by - 14.0 * u - top),
             title: Rect::new(gx, top, side, title_h),
@@ -86,7 +85,7 @@ impl Lay {
     }
 
     fn tall(w: f32, h: f32, n: usize) -> Lay {
-        let u = (w / 400.0).min(h / 820.0).clamp(0.74, 2.2);
+        let u = (w / 400.0).min(h / 820.0).clamp(0.74, 4.0);
         let m = 16.0 * u;
         let cw = w - 2.0 * m;
         let mast = Rect::new(m, 12.0 * u, cw, 50.0 * u);
@@ -99,7 +98,8 @@ impl Lay {
         let rows = n.div_ceil(cols) as f32;
         let top = strip.y + strip.h + 6.0 * u;
         let room = by - top - title_h - rows * 21.0 * u - 26.0 * u;
-        let side = room.min(cw);
+        // a tablet has width to spare: give some of it up for the headline and the picture
+        let side = if w >= 600.0 { room.min(cw).min((room - 128.0 * u).max(cw * 0.62)) } else { room.min(cw) };
         let spare = room - side;
         let bn = if spare > 84.0 * u { (spare - 8.0 * u).min(cw * 0.42) } else { 0.0 };
         let gy = top + if bn > 0.0 { bn + 10.0 * u } else { 0.0 };
@@ -112,7 +112,7 @@ impl Lay {
             .map(|(i, b)| (*b, Rect::new(m + (i % 3) as f32 * (bw + bg), by + (i / 3) as f32 * (bh + bg), bw, bh)))
             .collect();
         Lay {
-            w, h, u, m, mast, strip, grid, cols, buttons,
+            w, u, mast, strip, grid, cols, buttons,
             title: Rect::new(m, gy, cw, title_h),
             story: None,
             banner: (bn > 0.0).then(|| Rect::new(m, top + 3.0 * u, cw, bn)),
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn nothing_overlaps_or_leaves_the_sheet() {
-        for (w, h) in [(1280., 720.), (1366., 768.), (1500., 1000.), (1880., 1040.), (2500., 1400.), (900., 800.), (960., 540.), (390., 844.), (360., 640.), (820., 1180.), (844., 390.), (667., 375.)] {
+        for (w, h) in [(1280., 720.), (1366., 768.), (1500., 1000.), (1880., 1040.), (2500., 1400.), (900., 800.), (960., 540.), (390., 844.), (360., 640.), (820., 1180.), (768., 1024.), (1024., 1366.), (1180., 820.), (844., 390.), (667., 375.)] {
             for n in [8, 12, 16] {
                 let l = Lay::new(w, h, n);
                 let mut all = vec![("mast", l.mast), ("strip", l.strip), ("title", l.title), ("grid", l.grid), ("words", l.words)];

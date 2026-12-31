@@ -1,0 +1,18 @@
+# Packs the build from packaging/build-linux.sh for Arch Linux.
+pkgname=newshound
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="A word search printed like an old newspaper"
+arch=('x86_64')
+url="https://github.com/techytj/newshound"
+license=('custom' 'OFL-1.1')
+depends=('glibc' 'gcc-libs' 'alsa-lib' 'libglvnd' 'libx11' 'libxi' 'libxkbcommon')
+options=('!strip' '!debug')
+source=("newshound-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cp -a "$srcdir/usr" "$pkgdir/"
+  install -d "$pkgdir/usr/share/licenses/$pkgname"
+  cp "$pkgdir"/usr/share/doc/newshound/OFL-*.txt "$pkgdir/usr/share/licenses/$pkgname/"
+}

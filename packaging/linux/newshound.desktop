@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Newshound
+GenericName=Word Search
+Comment=A word search printed like an old newspaper
+Exec=newshound
+Icon=newshound
+Terminal=false
+Categories=Game;LogicGame;
+Keywords=word;search;puzzle;newspaper;
+StartupWMClass=newshound

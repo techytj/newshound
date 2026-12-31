@@ -1,18 +1,21 @@
 //! The Newshound: a word search printed like an old newspaper.
 //!
-//! The sheet is drawn in two layers, ink and red pencil, at twice the screen's
-//! resolution; the paper shader then multiplies both onto aged newsprint.
+//! The sheet is drawn in two layers, ink and red pencil, finer than the screen; the
+//! paper shader then multiplies both onto aged newsprint. That is only done when
+//! something on the sheet has changed, so an idle page costs next to nothing.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 mod audio;
 mod editions;
 mod engrave;
 mod layout;
 mod pen;
+mod platform;
 mod puzzle;
 mod save;
 mod shaders;
 
 use audio::{play, Sounds};
-use editions::{Edition, EDITIONS};
+use editions::{Edition, DESKS};
 use layout::{Btn, Lay};
 use macroquad::prelude::*;
 use pen::*;
@@ -23,7 +26,7 @@ use shaders::Shaders;
 const NAME: &str = "The Newshound";
 const LOOP_T: f64 = 0.5;
 
-fn arg(name: &str) -> Option<String> {
+pub fn arg(name: &str) -> Option<String> {
     let a: Vec<String> = std::env::args().collect();
     a.iter().position(|x| x == name).map(|i| a.get(i + 1).cloned().unwrap_or_default())
 }
@@ -45,6 +48,9 @@ fn conf() -> Conf {
 struct Sheet {
     ink: RenderTarget,
     marks: RenderTarget,
+    /// both, printed on paper
+    out: RenderTarget,
+    stale: bool,
     w: f32,
     h: f32,
     px: f32,
@@ -58,24 +64,24 @@ struct Sheet {
 }
 
 impl Sheet {
-    fn new(w: f32, h: f32, px: f32) -> Sheet {
-        let rt = || {
+    fn new(w: f32, h: f32, px: f32, screen: f32) -> Sheet {
+        let rt = |px: f32| {
             let r = render_target((w * px).round() as u32, (h * px).round() as u32);
             r.texture.set_filter(FilterMode::Linear);
             r
         };
-        Sheet { ink: rt(), marks: rt(), w, h, px, seed: 1.0, ink_key: String::new(), again: false, marks_key: String::new(), plate: None }
+        Sheet { ink: rt(px), marks: rt(px), out: rt(screen), stale: true, w, h, px, seed: 1.0, ink_key: String::new(), again: false, marks_key: String::new(), plate: None }
     }
     fn on(&self, rt: &RenderTarget) {
         set_camera(&Camera2D { render_target: Some(rt.clone()), ..Camera2D::from_display_rect(Rect::new(0.0, 0.0, self.w, self.h)) });
         clear_background(WHITE);
     }
     /// The engraving, cut afresh whenever its size changes so its lines stay crisp.
-    fn picture(&mut self, theme: usize, r: Rect, period: f32) {
+    fn picture(&mut self, (theme, mirror): (usize, bool), r: Rect, period: f32) {
         let (w, h) = ((r.w * self.px).round() as usize, (r.h * self.px).round() as usize);
-        let key = format!("{theme} {w} {h}");
+        let key = format!("{theme} {mirror} {w} {h}");
         if self.plate.as_ref().map_or(true, |p| p.0 != key) {
-            self.plate = Some((key, engrave::engrave(theme, w, h, period * self.px)));
+            self.plate = Some((key, engrave::engrave(theme, mirror, w, h, period * self.px)));
         }
         let t = &self.plate.as_ref().unwrap().1;
         draw_texture_ex(t, r.x, r.y, WHITE, DrawTextureParams { dest_size: Some(vec2(r.w, r.h)), ..Default::default() });
@@ -92,6 +98,7 @@ struct Input {
 }
 
 struct Game {
+    story: Edition,
     save: Save,
     puzzle: Puzzle,
     found_at: Vec<f64>,
@@ -123,8 +130,9 @@ impl Game {
     fn slot_mut(&mut self) -> &mut Slot {
         self.save.slots[self.save.level].as_mut().unwrap()
     }
-    fn edition(&self) -> &'static Edition {
-        &EDITIONS[self.slot().theme]
+    /// Which engraving, and which way round.
+    fn plate(&self) -> (usize, bool) {
+        (self.slot().theme, self.slot().seed / 7 % 2 == 1)
     }
     fn solved(&self) -> bool {
         self.slot().found.len() == self.puzzle.words.len()
@@ -132,15 +140,25 @@ impl Game {
     /// Pick up this edition's game where it was left, or print a new one.
     fn open(&mut self, level: usize, fresh: bool, now: f64) {
         self.save.level = level;
-        let done = self.save.slots[level].as_ref().map_or(true, |s| s.found.len() >= LEVELS[level].words || s.theme >= EDITIONS.len());
+        let done = self.save.slots[level].as_ref().map_or(true, |s| s.found.len() >= LEVELS[level].words || s.theme >= DESKS.len());
         if fresh || done {
-            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
             self.save.issue += 1;
-            let theme = arg("--theme").and_then(|t| t.parse().ok()).unwrap_or((self.save.issue as usize - 1) % EDITIONS.len());
-            let seed = arg("--seed").and_then(|t| t.parse().ok()).unwrap_or(nanos);
-            self.save.slots[level] = Some(Slot { seed, theme, issue: self.save.issue, ..Default::default() });
+            let theme = arg("--theme").and_then(|t| t.parse().ok()).unwrap_or((self.save.issue as usize - 1) % DESKS.len());
+            let seed = arg("--seed").and_then(|t| t.parse().ok()).unwrap_or((platform::unix_secs() * 1e6) as u64 ^ self.save.issue as u64);
+            let pool = editions::word_pool(theme, &self.save.recent, seed);
+            self.save.slots[level] = Some(Slot { seed, theme, issue: self.save.issue, pool, ..Default::default() });
         }
-        self.puzzle = Puzzle::new(self.edition().words, level, self.slot().seed);
+        let s = self.slot().clone();
+        self.story = editions::write(s.theme, s.seed);
+        let pool: Vec<&str> = if s.pool.is_empty() { DESKS[s.theme].words[..26].to_vec() } else { s.pool.iter().map(|w| w.as_str()).collect() };
+        self.puzzle = Puzzle::new(&pool, level, s.seed);
+        if fresh || done {
+            let used: Vec<String> = self.puzzle.words.iter().map(|w| w.text.clone()).collect();
+            self.save.recent.retain(|w| !used.contains(w));
+            self.save.recent.extend(used);
+            let extra = self.save.recent.len().saturating_sub(600);
+            self.save.recent.drain(..extra);
+        }
         let n = self.puzzle.words.len();
         self.slot_mut().found.retain(|&i| i < n);
         self.slot_mut().clues.retain(|&i| i < n);
@@ -236,7 +254,7 @@ fn cell_mid(l: &Lay, n: i32, c: Cell) -> Vec2 {
 fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
     sh.on(&sh.ink);
     let u = l.u;
-    let e = g.edition();
+    let e = &g.story;
     let lv = &LEVELS[g.save.level];
     let mid = l.w / 2.0;
 
@@ -263,33 +281,32 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
     rule(st.x, st.bottom(), st.right(), st.bottom(), 0.9 * u);
     let ss = if l.broad { 15.0 } else { 12.5 } * u;
     let sy = st.y + 3.4 * u + (st.h - 3.4 * u) / 2.0 + ss * 0.31;
-    let today = chrono::Local::now();
     p.t(&format!("No. {}", g.slot().issue), st.x + 2.0 * u, sy, ss, F::Reg, INK);
-    p.tc(&today.format(if l.broad { "%A, %B %-d, %Y" } else { "%a, %b %-d, %Y" }).to_string(), mid, sy, ss, F::Bold, INK);
+    p.tc(&platform::date(if l.broad { "%A, %B %-d, %Y" } else { "%a, %b %-d, %Y" }), mid, sy, ss, F::Bold, INK);
     p.tr("Price: one pencil", st.right() - 2.0 * u, sy, ss, F::Reg, INK);
 
     // the story
     if let Some(r) = l.story {
         let mut y = r.y;
-        p.t(e.kicker, r.x, y + 14.0 * u, 17.0 * u, F::Ital, INK);
+        p.t(&e.kicker, r.x, y + 14.0 * u, 17.0 * u, F::Ital, INK);
         y += 24.0 * u;
-        let (hs, lines) = p.headline(e.headline, r.w, 118.0 * u, 40.0 * u);
+        let (hs, lines) = p.headline(&e.headline, r.w, 118.0 * u, 40.0 * u);
         for s in &lines {
             p.t(s, r.x, y + hs * 0.80, hs, F::Head, INK);
             y += hs * 1.06;
         }
         y += 7.0 * u;
         rule(r.x, y, r.x + 56.0 * u, y, 1.6 * u);
-        p.t(e.byline, r.x, y + 20.0 * u, 15.5 * u, F::Ital, INK);
+        p.t(&e.byline, r.x, y + 20.0 * u, 15.5 * u, F::Ital, INK);
         y += 32.0 * u;
         let pic = Rect::new(r.x, y, r.w, r.w * 0.66);
-        sh.picture(g.slot().theme, pic, 3.5 * u.max(0.8));
+        sh.picture(g.plate(), pic, 3.5 * u.max(0.8));
         frame(pic, 1.1 * u);
         y += pic.h;
-        let cs = p.fit(e.caption, r.w, 14.0 * u, F::Ital);
-        p.tc(e.caption, r.x + r.w / 2.0, y + 17.0 * u, cs, F::Ital, INK);
+        let cs = p.fit(&e.caption, r.w, 14.0 * u, F::Ital);
+        p.tc(&e.caption, r.x + r.w / 2.0, y + 17.0 * u, cs, F::Ital, INK);
         y += 29.0 * u;
-        p.column(e.story, Rect::new(r.x, y, r.w, r.bottom() - y), 12.5f32.min(14.0 * u), 19.0 * u);
+        p.column(&e.story, Rect::new(r.x, y, r.w, r.bottom() - y), 12.5f32.min(14.0 * u), 19.0 * u);
         for x in [(r.right() + l.grid.x) / 2.0, (l.grid.right() + l.words.x) / 2.0] {
             rule(x, r.y, x, r.bottom(), 0.8 * u);
         }
@@ -298,12 +315,13 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
         let pw = (r.h * 1.5).min(r.w * 0.5);
         let pic = Rect::new(r.right() - pw, r.y, pw, r.h);
         let tw = r.w - pw - 12.0 * u;
-        p.t(e.kicker, r.x, r.y + 11.0 * u, 13.0 * u, F::Ital, INK);
-        let (hs, lines) = p.headline(e.headline, tw, r.h - 20.0 * u, 34.0 * u);
+        p.t(&e.kicker, r.x, r.y + 11.0 * u, 13.0 * u, F::Ital, INK);
+        let (hs, lines) = p.headline(&e.headline, tw, r.h - 20.0 * u, 34.0 * u);
         for (i, s) in lines.iter().enumerate() {
             p.t(s, r.x, r.y + 18.0 * u + hs * (0.84 + 1.06 * i as f32), hs, F::Head, INK);
         }
-        sh.picture(g.slot().theme, pic, 3.2 * u.max(0.8));
+        let fine = if sh.px > 2.5 { 2.3 } else { 3.2 };
+        sh.picture(g.plate(), pic, fine * u.max(0.8));
         frame(pic, 1.0 * u);
     }
 
@@ -336,12 +354,13 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
     if let Some(r) = l.notice {
         frame(r, 1.0 * u);
         p.tc("How to play", r.x + r.w / 2.0, r.y + 25.0 * u, 19.0 * u, F::Head, INK);
-        let lines = p.wrap("Press on the first letter of a word, draw your pencil to the last, and let go. Or click the first letter, then the last.", r.w - 30.0 * u, 15.5 * u, F::Reg);
+        let long = "Press on the first letter of a word, draw your pencil to the last, and let go. Or click the first letter, then the last.";
+        let mut lines = p.wrap(long, r.w - 30.0 * u, 15.5 * u, F::Reg);
+        if (45.0 + 19.0 * (lines.len() - 1) as f32) * u > r.h - 8.0 * u {
+            lines = vec!["Draw from the first letter of a word to the last, then let go.".into()];
+        }
         for (i, s) in lines.iter().enumerate() {
-            let y = r.y + (45.0 + 19.0 * i as f32) * u;
-            if y < r.bottom() - 6.0 * u {
-                p.tc(s, r.x + r.w / 2.0, y, 15.5 * u, F::Reg, INK);
-            }
+            p.tc(s, r.x + r.w / 2.0, r.y + (45.0 + 19.0 * i as f32) * u, p.fit(s, r.w - 24.0 * u, 15.5 * u, F::Reg), F::Reg, INK);
         }
     }
 
@@ -448,7 +467,7 @@ fn draw_extra(sh: &mut Sheet, p: &Pen, g: &Game, u: f32) {
     let bs = extra_buttons(w, h, u);
     let pic = Rect::new(m, y, cw, bs[0].1.y - 16.0 * u - y);
     if pic.h > 40.0 {
-        sh.picture(g.slot().theme, pic, 3.6 * u.max(0.8));
+        sh.picture(g.plate(), pic, 3.6 * u.max(0.8));
         frame(pic, 1.1 * u);
     }
     for (b, r) in bs {
@@ -456,8 +475,23 @@ fn draw_extra(sh: &mut Sheet, p: &Pen, g: &Game, u: f32) {
     }
 }
 
+/// Put the ink and pencil onto the paper, if either has changed.
+fn print(sh: &mut Sheet, s: &Shaders) {
+    if !std::mem::take(&mut sh.stale) {
+        return;
+    }
+    sh.on(&sh.out);
+    clear_background(BLANK);
+    s.paper.set_uniform("Res", vec2(sh.w, sh.h));
+    s.paper.set_uniform("Seed", sh.seed);
+    s.paper.set_texture("Marks", sh.marks.texture.clone());
+    gl_use_material(&s.paper);
+    draw_texture_ex(&sh.ink.texture, 0.0, 0.0, WHITE, DrawTextureParams { dest_size: Some(vec2(sh.w, sh.h)), ..Default::default() });
+    gl_use_default_material();
+}
+
 /// Lay a sheet on the desk, shadow first.
-fn lay_down(sh: &Sheet, s: &Shaders, which: usize, c: Vec2, scale: f32, rot: f32, lift: f32) {
+fn lay_down(sh: &Sheet, s: &Shaders, c: Vec2, scale: f32, rot: f32, lift: f32) {
     let (w, h) = (sh.w * scale, sh.h * scale);
     let soft = 26.0 + 60.0 * lift;
     s.shadow.set_uniform("Res", vec2(w, h));
@@ -465,15 +499,26 @@ fn lay_down(sh: &Sheet, s: &Shaders, which: usize, c: Vec2, scale: f32, rot: f32
     gl_use_material(&s.shadow);
     let o = vec2(5.0, 9.0) * (1.0 + 5.0 * lift);
     let (sw, sh_) = (w + 2.0 * soft, h + 2.0 * soft);
-    let whole = |w: f32, h: f32| DrawTextureParams { dest_size: Some(vec2(w, h)), rotation: rot, ..Default::default() };
-    draw_texture_ex(&sh.ink.texture, c.x - sw / 2.0 + o.x, c.y - sh_ / 2.0 + o.y, Color::new(1.0, 1.0, 1.0, 0.72), whole(sw, sh_));
-    let paper = &s.paper[which];
-    paper.set_uniform("Res", vec2(sh.w, sh.h));
-    paper.set_uniform("Seed", sh.seed);
-    paper.set_texture("Marks", sh.marks.texture.clone());
-    gl_use_material(paper);
-    draw_texture_ex(&sh.ink.texture, c.x - w / 2.0, c.y - h / 2.0, WHITE, whole(w, h));
+    // (render targets are stored bottom row first)
+    let whole = |w: f32, h: f32| DrawTextureParams { dest_size: Some(vec2(w, h)), rotation: rot, flip_y: true, ..Default::default() };
+    draw_texture_ex(&sh.out.texture, c.x - sw / 2.0 + o.x, c.y - sh_ / 2.0 + o.y, Color::new(1.0, 1.0, 1.0, 0.72), whole(sw, sh_));
     gl_use_default_material();
+    draw_texture_ex(&sh.out.texture, c.x - w / 2.0, c.y - h / 2.0, WHITE, whole(w, h));
+}
+
+/// Under a finger the letters are hidden: a slip of paper above it spells them out.
+fn slip(p: &Pen, word: &str, at: Vec2, sw: f32) {
+    let size = 26.0;
+    let w = p.w(word, size, F::Bold) + 30.0;
+    let x = (at.x - w / 2.0).clamp(6.0, (sw - w - 6.0).max(6.0));
+    let y = if at.y > 110.0 { at.y - 98.0 } else { at.y + 54.0 };
+    for i in 0..5 {
+        let g = 5.0 - i as f32;
+        draw_rectangle(x - g + 2.0, y - g + 5.0, w + 2.0 * g, 42.0 + 2.0 * g, Color::new(0.05, 0.02, 0.0, 0.07));
+    }
+    draw_rectangle(x, y, w, 42.0, Color::new(0.95, 0.92, 0.85, 1.0));
+    draw_rectangle_lines(x + 3.0, y + 3.0, w - 6.0, 36.0, 1.6, INK);
+    p.tc(word, x + w / 2.0, y + 30.0, size, F::Bold, INK);
 }
 
 /// Test aid (`--bot`): plays through the real mouse code, by drag and by click in turn.
@@ -503,8 +548,45 @@ fn bot(g: &Game, l: &Lay, o: Vec2, t: f64, step: &mut (u32, f64)) -> Input {
     Input { pos, pressed, down, released, cancel: false }
 }
 
-#[macroquad::main(conf)]
-async fn main() {
+fn main() {
+    #[cfg(windows)]
+    {
+        let opened = std::panic::catch_unwind(|| macroquad::Window::from_config(conf(), run()));
+        if opened.is_err() && !STARTED.load(std::sync::atomic::Ordering::Relaxed) {
+            software_graphics();
+        }
+        return;
+    }
+    #[cfg(not(windows))]
+    macroquad::Window::from_config(conf(), run());
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "C" fn quad_main() {
+    main();
+}
+
+#[cfg(windows)]
+static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A Windows PC with no 3D driver (a virtual machine, remote desktop) can't open the
+/// window. The installer puts a second copy next to a software OpenGL: use that one.
+#[cfg(windows)]
+fn software_graphics() {
+    let Ok(me) = std::env::current_exe() else { return };
+    let Some(dir) = me.parent() else { return };
+    let soft = dir.join("softgl").join("newshound.exe");
+    if dir.ends_with("softgl") || !soft.exists() {
+        return;
+    }
+    let run = std::process::Command::new(soft).args(std::env::args_os().skip(1)).env("GALLIUM_DRIVER", "llvmpipe").status();
+    std::process::exit(run.ok().and_then(|s| s.code()).unwrap_or(1));
+}
+
+async fn run() {
+    #[cfg(windows)]
+    STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
     let shaders = Shaders::load();
     let mut pen = Pen::new();
     let snd = Sounds::load().await;
@@ -514,9 +596,34 @@ async fn main() {
     let mut step = (0u32, 0.0f64);
     let mut fullscreen = false;
 
+    if let Some(file) = arg("--icon") {
+        // packaging: the app icon, a corner of the puzzle with one letter found
+        let mut sh = Sheet::new(1024.0, 1024.0, 2.0, 1.0);
+        for _ in 0..3 {
+            sh.on(&sh.ink);
+            for (i, c) in "WESTNOUTH".chars().enumerate() {
+                let (x, y) = (i % 3, i / 3);
+                let at = vec2(512.0 + (x as f32 - 1.0) * 505.0, 512.0 + (y as f32 - 1.0) * 505.0);
+                if i == 4 {
+                    pen.tc("N", at.x, at.y + 205.0, 640.0, F::Black, INK);
+                } else {
+                    pen.tc(&c.to_string(), at.x, at.y + 118.0, 340.0, F::Bold, Color::new(0.62, 0.60, 0.56, 1.0));
+                }
+            }
+            sh.on(&sh.marks);
+            circle_word(vec2(511.0, 512.0), vec2(513.0, 512.0), 350.0, 44.0, 3.0, 1.0);
+            sh.stale = true;
+            print(&mut sh, &shaders);
+            next_frame().await;
+        }
+        sh.out.texture.get_texture_data().export_png(&file);
+        return;
+    }
+
     let save = Save::load();
     let level = arg("--level").and_then(|l| l.parse().ok()).unwrap_or(if save.slots.iter().all(|s| s.is_none()) { 0 } else { save.level }).min(2);
     let mut g = Game {
+        story: editions::write(0, 0),
         save,
         puzzle: Puzzle { size: 1, grid: vec![65], words: vec![] },
         found_at: vec![],
@@ -552,14 +659,26 @@ async fn main() {
     let mut under: Option<Sheet> = None;
     let mut extra: Option<Sheet> = None;
     let mut landed = false;
+    let mut wood: Option<RenderTarget> = None;
+    let mut finger = platform::HANDHELD;
 
     loop {
         let now = get_time();
         let dt = get_frame_time().min(0.1);
-        let (sw, sh) = (screen_width().max(200.0), screen_height().max(200.0));
+        let dense = platform::density();
+        let (sw, sh) = ((screen_width() / dense).max(200.0), (screen_height() / dense).max(200.0));
         let dpi = miniquad::window::dpi_scale();
-        pen.ss = if sh.min(sw) * dpi > 1700.0 { 1.0 } else { 2.0 };
-        let px = pen.ss * dpi;
+        let screen = dense * dpi;
+        // draw finer than the screen, as far as the screen and the graphics chip call for
+        let finer = if platform::HANDHELD {
+            (4000.0 / (sw.max(sh) * screen)).clamp(1.0, if screen > 1.4 { 1.35 } else { 2.0 })
+        } else if sh.min(sw) * screen > 1700.0 {
+            1.0
+        } else {
+            2.0
+        };
+        pen.ss = finer * dense;
+        let px = finer * screen;
 
         // the sheet: nearly fills the window, but never wider than a newspaper opened flat
         let edge = (sw.min(sh) * 0.022).clamp(5.0, 26.0);
@@ -569,14 +688,14 @@ async fn main() {
         let l = Lay::new(w, h, g.puzzle.words.len());
 
         if front.as_ref().map_or(true, |f| (f.w, f.h, f.px) != (w, h, px)) {
-            front = Some(Sheet::new(w, h, px));
+            front = Some(Sheet::new(w, h, px, screen));
             under = None;
         }
 
         // input
         let (mx, my) = mouse_position();
         let mut i = Input {
-            pos: vec2(mx, my),
+            pos: vec2(mx, my) / dense,
             pressed: is_mouse_button_pressed(MouseButton::Left),
             down: is_mouse_button_down(MouseButton::Left),
             released: is_mouse_button_released(MouseButton::Left),
@@ -584,6 +703,14 @@ async fn main() {
         };
         if botting && now - start > 1.2 {
             i = bot(&g, &l, o, now, &mut step);
+        }
+        if !touches().is_empty() {
+            finger = true;
+        } else if !platform::HANDHELD || mouse_delta_position().length() > 0.0 && !i.released {
+            finger = false;
+        }
+        if arg("--finger").is_some() {
+            finger = true;
         }
         if mouse_delta_position() != Vec2::ZERO || i.pressed || botting {
             g.active = now;
@@ -678,7 +805,7 @@ async fn main() {
             if let Some((k, fresh)) = turn {
                 // the new sheet slides in over the old one
                 under = front.take();
-                front = Some(Sheet::new(w, h, px));
+                front = Some(Sheet::new(w, h, px, screen));
                 g.open(k, fresh, now);
                 play(&snd.paper, on);
                 next_frame().await;
@@ -701,40 +828,64 @@ async fn main() {
         let key = format!("{} {} {} {:?} {} {} {}", g.slot().seed, g.save.level, g.slot().found.len(), g.hover, g.slot().secs as u32, now < g.confirm, g.save.muted);
         if f.ink_key != key || f.again {
             f.again = f.ink_key != key;
+            let first = f.ink_key.is_empty();
             draw_ink(f, &pen, &g, &l, now);
             f.ink_key = key;
+            f.stale = true;
+            if first && now - g.slide < 0.1 {
+                g.slide = get_time(); // cutting the engraving took a moment: slide from here
+            }
         }
         let moving = g.found_at.iter().any(|t| now - t < LOOP_T + 0.1) || g.miss.is_some_and(|m| now - m.2 < 0.45);
         let key = format!("{} {:?} {:?} {:?} {:?} {}", g.slot().seed, g.sel, g.to, g.slot().found, g.slot().clues, if moving { now } else { 0.0 });
         if f.marks_key != key {
             draw_marks(f, &pen, &g, &l, now);
             f.marks_key = key;
+            f.stale = true;
         }
+        print(f, &shaders);
         if up {
             if extra.as_ref().map_or(true, |x| (x.w, x.h, x.px) != (ew, eh, px)) {
-                extra = Some(Sheet::new(ew, eh, px));
+                extra = Some(Sheet::new(ew, eh, px, screen));
             }
             let x = extra.as_mut().unwrap();
             let key = format!("{:?}", g.hover);
             if x.ink_key != key || x.again {
                 x.again = x.ink_key != key;
+                let first = x.ink_key.is_empty();
                 draw_extra(x, &pen, &g, eu);
                 x.ink_key = key;
                 x.seed = 9.0;
+                x.stale = true;
+                if first && !landed {
+                    g.won = Some(get_time());
+                }
             }
+            print(x, &shaders);
         } else {
             extra = None;
             landed = false;
         }
 
         // the desk
-        set_default_camera();
+        let size = vec2((sw * screen).round(), (sh * screen).round());
+        if wood.as_ref().map_or(true, |w| w.texture.size() != size) {
+            let rt = render_target(size.x as u32, size.y as u32);
+            rt.texture.set_filter(FilterMode::Linear);
+            set_camera(&Camera2D { render_target: Some(rt.clone()), ..Camera2D::from_display_rect(Rect::new(0.0, 0.0, sw, sh)) });
+            shaders.desk.set_uniform("Res", vec2(sw, sh));
+            shaders.desk.set_uniform("Seed", 0.0f32);
+            gl_use_material(&shaders.desk);
+            draw_rectangle(0.0, 0.0, sw, sh, WHITE);
+            gl_use_default_material();
+            wood = Some(rt);
+        }
+        let mut cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, sw, sh));
+        cam.zoom.y = -cam.zoom.y; // (that is made for render targets: the screen is the other way up)
+        set_camera(&cam);
         clear_background(BLACK);
-        shaders.desk.set_uniform("Res", vec2(sw, sh));
-        shaders.desk.set_uniform("Seed", 0.0f32);
-        gl_use_material(&shaders.desk);
-        draw_rectangle(0.0, 0.0, sw, sh, WHITE);
-        gl_use_default_material();
+        let whole = DrawTextureParams { dest_size: Some(vec2(sw, sh)), flip_y: true, ..Default::default() };
+        draw_texture_ex(&wood.as_ref().unwrap().texture, 0.0, 0.0, WHITE, whole);
         let c = o + vec2(w, h) / 2.0;
         let k = ((now - g.slide) / 0.55).clamp(0.0, 1.0) as f32;
         let ease = 1.0 - (1.0 - k).powi(3);
@@ -742,15 +893,15 @@ async fn main() {
             under = None;
         }
         if let Some(x) = &under {
-            lay_down(x, &shaders, 0, c, 1.0, 0.0, 0.0);
+            lay_down(x, &shaders, c, 1.0, 0.0, 0.0);
         }
         let f = front.as_ref().unwrap();
-        lay_down(f, &shaders, 1, c + vec2(sw * 1.05, -sh * 0.10) * (1.0 - ease), 1.0, 0.16 * (1.0 - ease), 1.0 - ease);
+        lay_down(f, &shaders, c + vec2(sw * 1.05, -sh * 0.10) * (1.0 - ease), 1.0, 0.16 * (1.0 - ease), 1.0 - ease);
         if let (Some(x), Some(t)) = (&extra, g.won) {
             let k = ((now - t) / 1.0).clamp(0.0, 1.0) as f32;
             let e = 1.0 - (1.0 - k).powi(3);
             draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.04, 0.02, 0.01, 0.50 * k));
-            lay_down(x, &shaders, 2, eo + vec2(ew, eh) / 2.0, 0.04 + 0.96 * e, -(1.0 - e) * 4.0 * std::f32::consts::PI, 0.35 + (1.0 - e));
+            lay_down(x, &shaders, eo + vec2(ew, eh) / 2.0, 0.04 + 0.96 * e, -(1.0 - e) * 4.0 * std::f32::consts::PI, 0.35 + (1.0 - e));
             if k >= 1.0 && !landed {
                 landed = true;
                 play(&snd.bell, on);
@@ -765,10 +916,17 @@ async fn main() {
             let q = i.pos + d;
             draw_texture_ex(&pencil, q.x - wide / 2.0, q.y, col, DrawTextureParams { dest_size: Some(vec2(wide, len)), rotation: rot, pivot: Some(q), ..Default::default() });
         };
-        let away = 1.0 - 0.7 * press;
-        tip(vec2(5.0, 7.0) * away, Color::new(0.0, 0.0, 0.0, 0.22), -0.66 - 0.05);
-        tip(vec2(3.0, 4.0) * away, Color::new(0.0, 0.0, 0.0, 0.22), -0.66 - 0.03);
-        tip(Vec2::ZERO, WHITE, -0.66 - 0.06 * press);
+        if !finger {
+            let away = 1.0 - 0.7 * press;
+            tip(vec2(5.0, 7.0) * away, Color::new(0.0, 0.0, 0.0, 0.22), -0.66 - 0.05);
+            tip(vec2(3.0, 4.0) * away, Color::new(0.0, 0.0, 0.0, 0.22), -0.66 - 0.03);
+            tip(Vec2::ZERO, WHITE, -0.66 - 0.06 * press);
+        } else if let (Some(a), true) = (g.sel, i.down) {
+            let d = ((g.to.0 - a.0).signum(), (g.to.1 - a.1).signum());
+            let n = (g.to.0 - a.0).abs().max((g.to.1 - a.1).abs());
+            let word: String = (0..=n).map(|k| g.puzzle.at((a.0 + d.0 * k, a.1 + d.1 * k)) as char).collect();
+            slip(&pen, &word, i.pos, sw);
+        }
 
         if let Some((file, at)) = &shot {
             if now - start > *at {
