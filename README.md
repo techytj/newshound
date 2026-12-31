@@ -2,6 +2,8 @@
 
 A word search printed like an old newspaper, for Windows, Linux, Android, iPad, iPhone and the web.
 
+**Play it now at [techytj.cc/nana](https://techytj.cc/nana)**, or get it for your computer or Android from [Releases](https://github.com/techytj/newshound/releases/latest).
+
 ![A puzzle](docs/page.png)
 
 Every puzzle is a page of an old newspaper, with big letters and a big list of wanted words, easy on older eyes. The game makes each one itself, on your device, so it never runs out and never needs the internet. You circle the words with a red pencil and they get crossed off the list.
@@ -28,6 +30,8 @@ The themes are in `assets/themes.txt`; `cargo test --release -- --ignored --noca
 
 Can't find a word? Press Hint, then tap that word in the list: a blue ring shows where its first letter is.
 
+![A hint](docs/hint.png)
+
 When the list is done, tap each letter that isn't in a word (or sweep over several). Then a box opens: tap the letters in order, drag them about, or type. Stuck there? The first hint is a riddle, and each one after that puts a letter in its place.
 
 Each edition keeps its own game in progress. Keys: `1` `2` `3` switch edition, `C` gives a hint, `N` prints a new edition, `M` turns sound on or off, `F11` is full screen.
@@ -51,7 +55,7 @@ The web version keeps its whole self on your device from the first visit. If the
 | Debian 12+, Ubuntu 22.04+ | `newshound_*_amd64.deb` | `sudo apt install ./newshound_*.deb` |
 | Arch | `newshound-*.pkg.tar.zst` | `sudo pacman -U newshound-*.pkg.tar.zst` |
 | Android 7+ | `Nanas-Puzzle-Search-*-android.apk` | Open it on the phone or tablet and allow the install |
-| iPad, iPhone | the web version | Open it in Safari, then Share, Add to Home Screen. After that it works offline. |
+| iPad, iPhone | [the web version](https://techytj.cc/nana) | Open it in Safari, then Share, Add to Home Screen. After that it works offline. |
 
 ## Building
 

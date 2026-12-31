@@ -72,10 +72,10 @@ const browser = async (name) => {
     state: () => b.ev("document.getElementById('glcanvas').dataset.update"),
     // the Updates button, then "Check for updates"; the answer
     async update() {
-      // (a busy computer draws slowly: press again if the game hadn't put the sheet up yet)
+      // (a busy computer draws slowly: press again if the game hadn't put the sheet up yet, or wasn't listening for U)
       const before = await b.state(); await b.ev("delete document.getElementById('glcanvas').dataset.update");
       let pressed = 0; await b.key("KeyU", "u");
-      for (; pressed < 8 && !(await b.state()); pressed++) { await sleep(1000); await b.key("Enter", "Enter"); }
+      for (; pressed < 8 && !(await b.state()); pressed++) { if (pressed % 3 === 2) await b.key("KeyU", "u"); await sleep(1000); await b.key("Enter", "Enter"); }
       const done = await until(async () => { const s = await b.state(); return s && !["checking", "fetching"].includes(s) && s; });
       return done || `stuck: ${await b.state()} after ${pressed} presses (was ${before})`;
     },

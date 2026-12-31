@@ -33,6 +33,8 @@ rm -rf "$W" && mkdir -p "$W"/{crate,java,classes,dex,res,apk} dist
 } > "$W/crate/Cargo.toml"
 cp Cargo.lock "$W/crate/"
 T=(); for a in ${NEWSHOUND_ABIS:-arm64-v8a armeabi-v7a}; do T+=(-t "$a"); done
+# (the names of folders on this computer are left out of it)
+export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
 (cd "$W/crate" && CARGO_TARGET_DIR="$APP/target/android" cargo ndk "${T[@]}" -P 24 -o "$W/apk/lib" build --release --offline)
 find "$W/apk/lib" -name '*.so' ! -name 'libnewshound.so' -delete
 
