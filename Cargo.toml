@@ -1,0 +1,19 @@
+[package]
+name = "newshound"
+version = "0.1.0"
+edition = "2021"
+description = "A word search printed like an old newspaper"
+
+[dependencies]
+macroquad = { version = "0.4.16", features = ["audio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
