@@ -553,7 +553,7 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
     let tx = t.x + p.w(&title, hs, F::Head) + 14.0 * u;
     let room = t.right() - p.w("00:00", hs, F::Head) - 14.0 * u - tx;
     let blurb = match g.stage() {
-        Stage::Find => format!("{} words, {}", number(g.puzzle.words.len()), lv.blurb),
+        Stage::Find => format!("{} words, in every direction", number(g.puzzle.words.len())),
         Stage::Done => "All solved".into(),
         _ => "One word is still missing".into(),
     };

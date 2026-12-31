@@ -16,11 +16,13 @@ That isn't the end of it. The letters nobody circled spell one more word, to do 
 
 Drag from the first letter of a word to the last, or click the first letter and then the last. Right-click or Esc cancels. On a touch screen, a slip of paper above your finger spells out the letters you've covered.
 
-| Edition | Grid | Words | Missing word | Directions |
-|---|---|---|---|---|
-| Morning | 8 x 8 | 8 to 13 | 5 to 7 letters | across and down |
-| Evening | 10 x 10 | 12 to 19 | 7 to 9 letters | adds diagonals |
-| Sunday | 12 x 12 | 16 to 26 | 8 to 10 letters | all eight, including backwards |
+| Edition | Grid | Words | Missing word |
+|---|---|---|---|
+| Morning | 8 x 8 | 8 to 13 | 5 to 7 letters |
+| Evening | 10 x 10 | 12 to 19 | 7 to 9 letters |
+| Sunday | 12 x 12 | 16 to 26 | 8 to 10 letters |
+
+In every edition, words can run across, down or along a diagonal, forwards or backwards.
 
 When the list is done, tap each letter that isn't in a word (or sweep over several). Then a box opens: tap the letters in order, drag them about, or type. Stuck? The first clue there is a riddle, and each one after that puts a letter in its place.
 

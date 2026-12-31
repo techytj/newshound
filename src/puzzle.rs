@@ -25,38 +25,35 @@ impl Rng {
 
 pub type Cell = (i32, i32);
 
+/// Every way a word can run: across, down, both diagonals, then all four backwards.
+pub const WAYS: [Cell; 8] = [(1, 0), (0, 1), (1, 1), (1, -1), (-1, 0), (0, -1), (-1, -1), (-1, 1)];
+
 pub struct Level {
     pub name: &'static str,
     pub size: i32,
-    pub dirs: &'static [Cell],
-    pub blurb: &'static str,
     /// how many words, at least and at most
     words: (usize, usize),
     /// how long the missing word is
     secret: (usize, usize),
-    /// size and words in the versions before there was a missing word
-    pub old: (i32, usize),
+    /// size, words and ways in the versions before there was a missing word
+    pub old: (i32, usize, usize),
 }
 
 pub const LEVELS: [Level; 3] = [
-    Level { name: "Morning", size: 8, dirs: &[(1, 0), (0, 1)], blurb: "running across and down", words: (8, 13), secret: (5, 7), old: (10, 8) },
+    Level { name: "Morning", size: 8, words: (8, 13), secret: (5, 7), old: (10, 8, 2) },
     Level {
         name: "Evening",
         size: 10,
-        dirs: &[(1, 0), (0, 1), (1, 1), (1, -1)],
-        blurb: "across, down and aslant",
         words: (12, 19),
         secret: (7, 9),
-        old: (13, 12),
+        old: (13, 12, 4),
     },
     Level {
         name: "Sunday",
         size: 12,
-        dirs: &[(1, 0), (0, 1), (1, 1), (1, -1), (-1, 0), (0, -1), (-1, -1), (-1, 1)],
-        blurb: "in every direction",
         words: (16, 26),
         secret: (8, 10),
-        old: (16, 16),
+        old: (16, 16, 8),
     },
 ];
 
@@ -90,7 +87,7 @@ impl Puzzle {
         let (w, n, mut hits) = (w.as_bytes(), self.size, 0);
         for y in 0..n {
             for x in 0..n {
-                for d in LEVELS[2].dirs {
+                for d in WAYS {
                     let last = w.len() as i32 - 1;
                     let (ex, ey) = (x + d.0 * last, y + d.1 * last);
                     if ex < 0 || ey < 0 || ex >= n || ey >= n {
@@ -128,7 +125,6 @@ impl Puzzle {
         // which ways the words through each square run, so that no two share a line
         let mut lines = vec![0u8; p.grid.len()];
         let mut used = [0i32; 8];
-        let lean = if lv.dirs.len() == 2 { 42 } else { 26 };
         let mut left = p.grid.len();
         let mut pool: Vec<(i32, &str)> = pool.iter().enumerate().filter(|w| w.1.len() as i32 <= n).map(|(i, w)| (i as i32, *w)).collect();
         while p.words.len() < lv.words.0 || fit.iter().all(|s| s.len() != left) {
@@ -139,7 +135,7 @@ impl Puzzle {
             let (hug, loose) = if p.words.len() * 3 < lv.words.0 { (0, 90) } else { (6, 30) };
             for (k, &(rank, w)) in pool.iter().enumerate() {
                 let last = w.len() as i32 - 1;
-                for (j, d) in lv.dirs.iter().enumerate() {
+                for (j, d) in WAYS.iter().enumerate() {
                     let axis = 1u8 << [(1, 0), (0, 1), (1, 1), (1, -1)].iter().position(|a| a == d || *a == (-d.0, -d.1)).unwrap();
                     let span = |d: i32| if d > 0 { 0..n - last } else if d < 0 { last..n } else { 0..n };
                     for y in span(d.1) {
@@ -166,7 +162,7 @@ impl Puzzle {
                             }
                             // begin anywhere, then grow snug, and cross words where it can be done
                             let cross = w.len() as i32 - new;
-                            let score = new * 20 + cross.min(3) * 11 + snug * hug - used[j] * lean - rank / 2 + rng.below(loose) as i32;
+                            let score = new * 20 + cross.min(3) * 11 + snug * hug - used[j] * 26 - rank / 2 + rng.below(loose) as i32;
                             if best.map_or(true, |b| score > b.0) {
                                 best = Some((score, k, (x, y), j));
                             }
@@ -175,7 +171,7 @@ impl Puzzle {
                 }
             }
             let (_, k, a, j) = best?;
-            let (d, w) = (lv.dirs[j], pool[k].1);
+            let (d, w) = (WAYS[j], pool[k].1);
             let axis = 1u8 << [(1, 0), (0, 1), (1, 1), (1, -1)].iter().position(|a| *a == d || *a == (-d.0, -d.1)).unwrap();
             let mut b = a;
             for (i, c) in w.bytes().enumerate() {
@@ -190,7 +186,7 @@ impl Puzzle {
             let rev: String = w.chars().rev().collect();
             pool.retain(|(_, q)| !q.contains(w) && !w.contains(q) && !q.contains(&rev) && !rev.contains(q));
         }
-        if !p.sound() || !p.lively(&used[..lv.dirs.len()]) {
+        if !p.sound() || !p.lively(&used) {
             return None;
         }
         // the missing word goes into the gaps, well mixed
@@ -232,8 +228,9 @@ impl Puzzle {
         let n = self.size as usize;
         let gaps: Vec<usize> = (0..self.grid.len()).filter(|&i| self.grid[i] == 0).collect();
         let most = |line: &dyn Fn(usize) -> usize| (0..n).map(|k| gaps.iter().filter(|&&i| line(i) == k).count()).max().unwrap_or(0);
-        let fair = self.words.len() as i32 / (used.len() as i32 * 2);
-        used.iter().all(|&u| u >= fair.max(1)) && most(&|i| i % n).max(most(&|i| i / n)) <= (n + 1) / 3
+        // a short list may miss out two ways, which still leaves some backwards and some aslant
+        let idle = used.iter().filter(|&&u| u == 0).count();
+        idle <= if self.words.len() < 16 { 2 } else { 0 } && most(&|i| i % n).max(most(&|i| i / n)) <= (n + 1) / 3
     }
 
     /// Every word is there once only, and nothing rude has crept in between them.
@@ -269,7 +266,7 @@ impl Puzzle {
     }
 
     fn attempt(pool: &[&str], lv: &Level, rng: &mut Rng) -> Option<Puzzle> {
-        let (n, most) = lv.old;
+        let (n, most, ways) = lv.old;
         let mut pool: Vec<&str> = pool.iter().copied().filter(|w| w.len() as i32 <= n - 1).collect();
         rng.shuffle(&mut pool);
         let mut picked: Vec<&str> = vec![];
@@ -289,7 +286,7 @@ impl Puzzle {
             let last = w.len() as i32 - 1;
             let mut best: Option<(i32, Cell, Cell)> = None;
             // go round the directions so no puzzle leans on just one
-            let d = lv.dirs[(i + rng.below(2)) % lv.dirs.len()];
+            let d = WAYS[(i + rng.below(2)) % ways];
             for _ in 0..90 {
                 let a = (rng.below(n as usize) as i32, rng.below(n as usize) as i32);
                 let e = (a.0 + d.0 * last, a.1 + d.1 * last);
@@ -376,8 +373,10 @@ mod tests {
                     for w in &p.words {
                         assert_eq!(p.count(&w.text), 1, "{} desk {t} level {lv} seed {seed}", w.text);
                         let d = ((w.b.0 - w.a.0).signum(), (w.b.1 - w.a.1).signum());
-                        ways[l.dirs.iter().position(|q| *q == d).expect("a direction this edition doesn't use")] += 1;
+                        ways[WAYS.iter().position(|q| *q == d).expect("not a straight line")] += 1;
                     }
+                    // every single puzzle has some words backwards and some aslant
+                    assert!(p.words.iter().any(|w| w.b.0 < w.a.0) && p.words.iter().any(|w| w.a.0 != w.b.0 && w.a.1 != w.b.1));
                     // what nobody circled is the missing word, but not in order
                     let left: String = p.spare().iter().map(|&i| p.grid[i] as char).collect();
                     let sorted = |s: &str| { let mut v = s.as_bytes().to_vec(); v.sort(); v };
@@ -393,9 +392,9 @@ mod tests {
                     count.push(p.words.len());
                     told.insert(p.secret);
                 }
-                let (all, few) = (ways.iter().sum::<i32>(), *ways[..LEVELS[lv].dirs.len()].iter().min().unwrap());
+                let (all, few) = (ways.iter().sum::<i32>(), *ways.iter().min().unwrap());
                 println!("desk {t} level {lv}: {}..{} words, {} secrets, slowest {:.0} ms, ways {ways:?}", count.iter().min().unwrap(), count.iter().max().unwrap(), told.len(), slow * 1e3);
-                assert!(few * LEVELS[lv].dirs.len() as i32 * 4 > all, "leans on some directions: {ways:?}");
+                assert!(few * 32 > all, "leans on some directions: {ways:?}");
                 assert!(told.len() >= 5, "always the same missing words: {told:?}");
             }
         };
