@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Newshound @VERSION@</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1a0d07">
+<link rel="icon" href="icon.png">
+<style>
+@font-face { font-family: Mast; src: url(UnifrakturCook-Bold.ttf); }
+@font-face { font-family: Head; src: url(AbrilFatface-Regular.ttf); }
+@font-face { font-family: Text; src: url(OldStandard-Regular.ttf); }
+@font-face { font-family: Text; font-style: italic; src: url(OldStandard-Italic.ttf); }
+:root { --ink: #1c1712; --soft: #5a4c39; --red: #a8231b; color-scheme: light; }
+* { box-sizing: border-box; }
+html { background: #1a0d07; }
+body { margin: 0; min-height: 100vh; padding: clamp(10px, 3vw, 44px); color: var(--ink); font: 19px/1.45 Text, Georgia, serif;
+  background: radial-gradient(circle at 30% 10%, #4a2814, #1a0d07 75%) fixed; }
+main { max-width: 1040px; margin: auto; padding: clamp(18px, 4vw, 48px); box-shadow: 0 24px 60px #000a, 0 2px 6px #0008;
+  background: radial-gradient(ellipse at center, #f3ead3 55%, #dcc79c); }
+header { text-align: center; border-bottom: 4px double; padding-bottom: 14px; }
+.mast { font: clamp(42px, 9vw, 88px)/1 Mast, serif; }
+h1 { font: clamp(30px, 5.4vw, 54px)/1.08 Head, serif; margin: 26px 0 8px; text-align: center; text-wrap: balance; }
+.lede { text-align: center; font-style: italic; color: var(--soft); max-width: 34em; margin: 0 auto 28px; text-wrap: balance; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid; border-left: 1px solid; }
+section { padding: 20px; border-right: 1px solid; border-bottom: 1px solid; display: flex; flex-direction: column; }
+h2 { font: 25px/1.1 Head, serif; margin: 0; }
+section p { margin: 4px 0 16px; color: var(--soft); font-style: italic; flex: 1; }
+section a { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 48px; padding: 8px 14px; margin-top: 8px;
+  color: inherit; text-decoration: none; border: 3px double; transition: background .15s, color .15s; }
+section a:hover, section a:active { background: var(--ink); color: #f3ead3; }
+a:focus-visible, summary:focus-visible { outline: 3px solid var(--red); outline-offset: 2px; }
+.web { margin-top: 26px; padding: 20px; border: 4px double; text-align: center; }
+.web p { margin: 8px auto 0; max-width: 36em; }
+.web a { color: var(--red); }
+details { margin-top: 24px; font-size: 16px; }
+summary { cursor: pointer; min-height: 44px; display: flex; align-items: center; justify-content: center; font-style: italic; }
+pre { overflow-x: auto; font-size: 12px; padding: 12px; border: 1px solid; }
+@media (max-width: 820px) { .grid { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 520px) { .grid { grid-template-columns: 1fr; } section { padding: 16px; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+<header><div class="mast">The Newshound</div></header>
+<h1>Version @VERSION@, Fresh Off the Press</h1>
+<p class="lede">Pick your system and install over the top of the old version. Your games and best times are kept.</p>
+<div class="grid">
+@CARDS@
+</div>
+<div class="web"><h2>iPad, iPhone or any browser</h2>
+<p><a href="../">Open the game</a>. On an iPad or iPhone, tap Share, then Add to Home Screen. After that it plays without the internet.</p></div>
+<details><summary>Checksums (SHA-256)</summary><pre>@SUMS@</pre></details>
+</main>
+</body>
+</html>

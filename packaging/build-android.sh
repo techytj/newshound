@@ -8,6 +8,9 @@
 #   NEWSHOUND_ABIS     default "arm64-v8a armeabi-v7a"
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# where Updates looks (src/update.rs has the usual place)
+[ -f packaging/web/local.env ] && . packaging/web/local.env
+export NEWSHOUND_UPDATE_URL=${NEWSHOUND_UPDATE_URL:-https://github.com/techytj/newshound/releases/latest/download/edition.json}
 APP="$PWD"
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 IFS=. read -r MA MI PA <<<"$V"

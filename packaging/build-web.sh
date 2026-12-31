@@ -11,7 +11,7 @@ CARGO_TARGET_DIR=target/wasm cargo build --release --locked --target wasm32-unkn
 O=target/web; rm -rf $O; mkdir -p $O dist
 cp target/wasm/wasm32-unknown-unknown/release/newshound.wasm "$MQ/js/mq_js_bundle.js" packaging/web/{index.html,newshound.js,sw.js,manifest.webmanifest} assets/OFL-*.txt $O/
 python3 - "$O" <<'PY'
-import sys, os, json, hashlib
+import sys, os
 from PIL import Image
 o = sys.argv[1]; ic = "packaging/icons"
 tile, full = Image.open(f"{ic}/512.png"), Image.open(f"{ic}/full-1024.png")
@@ -23,9 +23,7 @@ def fill(f, **kw):
     for k, v in kw.items(): s = s.replace(f"@{k}@", v)
     open(f"{o}/{f}", "w").write(s)
 fill("newshound.js", WASM_BYTES=str(os.path.getsize(f"{o}/newshound.wasm")))
-files = sorted(f for f in os.listdir(o) if f != "sw.js" and not f.startswith("OFL"))
-h = hashlib.sha256(b"".join(open(f"{o}/{f}", "rb").read() for f in files)).hexdigest()[:12]
-fill("sw.js", BUILD=h, FILES=json.dumps(["./"] + files))
 PY
+python3 packaging/web/edition.py $O "$V"
 Z="$PWD/dist/Newshound-$V-web.zip"; rm -f "$Z"; (cd $O && zip -q -r "$Z" .)
 ls -l $O "$Z"

@@ -13,6 +13,7 @@ mod platform;
 mod puzzle;
 mod save;
 mod shaders;
+mod update;
 
 use audio::{play, Sounds};
 use editions::{Edition, DESKS};
@@ -108,6 +109,8 @@ struct Game {
     anchored: bool,
     miss: Option<(Cell, Cell, f64)>,
     won: Option<f64>,
+    /// Stop Press is open, since when
+    press: Option<f64>,
     record: bool,
     confirm: f64,
     slide: f64,
@@ -209,10 +212,19 @@ impl Game {
 fn label(g: &Game, b: Btn, now: f64, broad: bool) -> String {
     match b {
         Btn::Level(i) => LEVELS[i].name.into(),
-        Btn::Clue => if broad { "Give me a clue" } else { "Clue" }.into(),
+        Btn::Clue => "Clue".into(),
         Btn::Sound => if g.save.muted { "Sound off" } else { "Sound on" }.into(),
         Btn::New if now < g.confirm => if broad { "Leave this one? Click again" } else { "Sure?" }.into(),
         Btn::New => if broad { "Print a new edition" } else { "New" }.into(),
+        Btn::Press => "Updates".into(),
+        Btn::Check => match update::state() {
+            update::State::Newer(_) => "Go to the download",
+            update::State::Ready(_) => "Open the new version",
+            s if s.busy() => "One moment",
+            update::State::Idle => "Check for updates",
+            _ => "Check again",
+        }
+        .into(),
         Btn::Next => "Next edition".into(),
         Btn::Back => "Back to the page".into(),
     }
@@ -432,10 +444,10 @@ fn draw_marks(sh: &Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
 }
 
 /// The special edition that spins in when the last word is found.
-fn extra_buttons(w: f32, h: f32, u: f32) -> [(Btn, Rect); 2] {
+fn extra_buttons(w: f32, h: f32, u: f32, main: Btn) -> [(Btn, Rect); 2] {
     let (m, bh) = (24.0 * u, 44.0 * u);
     let bw = (w - 2.0 * m - 10.0 * u) / 2.0;
-    [(Btn::Next, Rect::new(m, h - m - bh, bw, bh)), (Btn::Back, Rect::new(m + bw + 10.0 * u, h - m - bh, bw, bh))]
+    [(main, Rect::new(m, h - m - bh, bw, bh)), (Btn::Back, Rect::new(m + bw + 10.0 * u, h - m - bh, bw, bh))]
 }
 
 fn draw_extra(sh: &mut Sheet, p: &Pen, g: &Game, u: f32) {
@@ -464,7 +476,7 @@ fn draw_extra(sh: &mut Sheet, p: &Pen, g: &Game, u: f32) {
     let rec = if g.record { "A new record for these pages".to_string() } else { format!("Best time remains {}", clock(g.save.best[g.save.level].unwrap_or(0.0))) };
     p.tc(&rec, mid, y + 83.0 * u, 17.0 * u, F::Bold, INK);
     y += 98.0 * u;
-    let bs = extra_buttons(w, h, u);
+    let bs = extra_buttons(w, h, u, Btn::Next);
     let pic = Rect::new(m, y, cw, bs[0].1.y - 16.0 * u - y);
     if pic.h > 40.0 {
         sh.picture(g.plate(), pic, 3.6 * u.max(0.8));
@@ -472,6 +484,62 @@ fn draw_extra(sh: &mut Sheet, p: &Pen, g: &Game, u: f32) {
     }
     for (b, r) in bs {
         button(p, r, &label(g, b, 0.0, true), u, b == Btn::Next, g.hover == Some(b));
+    }
+}
+
+/// Side by side, or one above the other on the narrow sheet a phone gets.
+fn press_buttons(w: f32, h: f32, u: f32) -> [(Btn, Rect); 2] {
+    if w > 450.0 * u {
+        return extra_buttons(w, h, u, Btn::Check);
+    }
+    let (m, bh) = (24.0 * u, 50.0 * u);
+    let at = |k: f32| Rect::new(m, h - m - bh * (k + 1.0) - 10.0 * u * k, w - 2.0 * m, bh);
+    [(Btn::Check, at(1.0)), (Btn::Back, at(0.0))]
+}
+
+/// Stop Press: which version this is, and whether there's a newer one.
+fn draw_press(sh: &mut Sheet, p: &Pen, g: &Game, u: f32) {
+    use update::State::*;
+    sh.on(&sh.marks);
+    sh.on(&sh.ink);
+    let (w, h) = (sh.w, sh.h);
+    let (m, mid, cw) = (24.0 * u, w / 2.0, w - 48.0 * u);
+    p.tc(NAME, mid, 44.0 * u, 30.0 * u, F::Black, INK);
+    rule(m, 56.0 * u, w - m, 56.0 * u, 2.4 * u);
+    rule(m, 60.0 * u, w - m, 60.0 * u, 0.8 * u);
+    p.tc("Stop Press", mid, 116.0 * u, 56.0 * u, F::Head, INK);
+    let line = format!("You are reading version {}", update::VERSION);
+    p.tc(&line, mid, 144.0 * u, 18.0 * u, F::Ital, INK);
+    rule(m, 158.0 * u, w - m, 158.0 * u, 0.8 * u);
+    let state = update::state();
+    let (head, text) = match &state {
+        Idle if !update::saved() => ("Still being saved", "This copy is being put away on your device. When that is done, it will play without the internet."),
+        Idle => ("All yours to keep", "The whole game is on this device and never needs the internet. It looks for a newer version only if you ask."),
+        Checking => ("Asking at the office", "This takes a few seconds at most."),
+        Fetching(_) => ("New version arriving", "It is being checked page by page. Yours stays as it is until all of it is here."),
+        Latest => ("Nothing newer", "You have the latest version."),
+        Newer(_) => ("There is a new version", "The download page will open in your browser. Your games and best times are kept."),
+        Ready(_) => ("The new version is in", "It is saved on this device and ready to open. Your games and best times are kept."),
+        Away => ("Nobody answered", "The office can't be reached just now. No matter: your copy goes on working without it, for as long as you like."),
+        Direct => ("Fresh from the site", "This browser reads the game from its website each time, so it is always the latest. It isn't kept for playing offline."),
+        Spoiled => ("That copy was no good", "What arrived wasn't a sound copy of the game, so it was thrown away. Yours hasn't been touched."),
+    };
+    let head = match &state {
+        Newer(v) => format!("Version {v} is out"),
+        Ready(v) if !v.is_empty() => format!("Version {v} is in"),
+        _ => head.to_string(),
+    };
+    p.tc(&head, mid, 198.0 * u, p.fit(&head, cw, 29.0 * u, F::Head), F::Head, INK);
+    for (i, s) in p.wrap(text, cw - 16.0 * u, 18.5 * u, F::Reg).iter().enumerate() {
+        p.tc(s, mid, (228.0 + 24.0 * i as f32) * u, 18.5 * u, F::Reg, INK);
+    }
+    if let Fetching(k) = state {
+        let bar = Rect::new(m + 40.0 * u, if w > 450.0 * u { 288.0 } else { 312.0 } * u, cw - 80.0 * u, 14.0 * u);
+        frame(bar, 1.2 * u);
+        draw_rectangle(bar.x + 3.0 * u, bar.y + 3.0 * u, (bar.w - 6.0 * u) * k as f32 / 100.0, bar.h - 6.0 * u, INK);
+    }
+    for (b, r) in press_buttons(w, h, u) {
+        button(p, r, &label(g, b, 0.0, true), u, b == Btn::Check && !state.busy(), g.hover == Some(b));
     }
 }
 
@@ -632,6 +700,7 @@ async fn run() {
         anchored: false,
         miss: None,
         won: None,
+        press: None,
         record: false,
         confirm: -9.0,
         slide: 0.0,
@@ -649,6 +718,12 @@ async fn run() {
         if g.solved() {
             g.won = Some(start + 0.2);
             g.record = true;
+        }
+    }
+    if arg("--press").is_some() {
+        g.press = Some(start);
+        if arg("--press").as_deref() == Some("check") {
+            update::check();
         }
     }
     if arg("--clue").is_some() {
@@ -720,13 +795,18 @@ async fn run() {
         let mut act: Option<Btn> = None;
 
         // "Extra!" is up: only its own two buttons work
-        let eu = (sw / 620.0).min(sh / 760.0).min(1.5);
-        let (ew, eh) = ((560.0 * eu).round(), (690.0 * eu).round());
+        // (so does Stop Press)
+        let won = g.won.is_some_and(|t| now >= t);
+        let press = g.press.is_some() && !won;
+        let up = won || press;
+        let narrow = sw < 560.0 && sw < sh;
+        let (bw, bh) = if press && narrow { (390.0, 480.0) } else if press { (540.0, 400.0) } else { (560.0, 690.0) };
+        let eu = (sw / if press { bw + 24.0 } else { 620.0 }).min(sh / if press { bh + 24.0 } else { 760.0 }).min(1.5);
+        let (ew, eh) = ((bw * eu).round(), (bh * eu).round());
         let eo = vec2(((sw - ew) / 2.0).round(), ((sh - eh) / 2.0).round());
-        let up = g.won.is_some_and(|t| now >= t);
         let hover = if up {
-            let ready = g.won.is_some_and(|t| now > t + 1.0);
-            extra_buttons(ew, eh, eu).into_iter().find(|b| ready && b.1.contains(i.pos - eo)).map(|b| b.0)
+            let ready = if press { g.press.is_some_and(|t| now > t + 0.25) } else { g.won.is_some_and(|t| now > t + 1.0) };
+            if press { press_buttons(ew, eh, eu) } else { extra_buttons(ew, eh, eu, Btn::Next) }.into_iter().find(|b| ready && b.1.contains(i.pos - eo)).map(|b| b.0)
         } else if g.sel.is_none() && settled {
             l.buttons.iter().find(|b| b.1.contains(i.pos - o)).map(|b| b.0)
         } else {
@@ -769,8 +849,16 @@ async fn run() {
                 }
             }
         }
+        if press && now > g.press.unwrap() + 0.25 {
+            if is_key_pressed(KeyCode::Enter) {
+                act = Some(Btn::Check);
+            }
+            if is_key_pressed(KeyCode::Escape) {
+                act = Some(Btn::Back);
+            }
+        }
         if !up {
-            for (k, b) in [(KeyCode::Key1, Btn::Level(0)), (KeyCode::Key2, Btn::Level(1)), (KeyCode::Key3, Btn::Level(2)), (KeyCode::C, Btn::Clue), (KeyCode::M, Btn::Sound), (KeyCode::N, Btn::New)] {
+            for (k, b) in [(KeyCode::Key1, Btn::Level(0)), (KeyCode::Key2, Btn::Level(1)), (KeyCode::Key3, Btn::Level(2)), (KeyCode::C, Btn::Clue), (KeyCode::M, Btn::Sound), (KeyCode::N, Btn::New), (KeyCode::U, Btn::Press)] {
                 if settled && is_key_pressed(k) {
                     act = Some(b);
                 }
@@ -800,6 +888,19 @@ async fn run() {
                 Btn::New if g.slot().found.is_empty() || g.solved() || now < g.confirm => turn = Some((g.save.level, true)),
                 Btn::New => g.confirm = now + 3.0,
                 Btn::Next => turn = Some((g.save.level, true)),
+                Btn::Press => {
+                    g.sel = None;
+                    g.press = Some(now);
+                }
+                Btn::Check => match update::state() {
+                    update::State::Newer(_) => update::go(),
+                    update::State::Ready(_) => {
+                        g.save.store();
+                        update::go();
+                    }
+                    _ => update::check(),
+                },
+                Btn::Back if press => g.press = None,
                 Btn::Back => g.won = None,
             }
             if let Some((k, fresh)) = turn {
@@ -814,7 +915,7 @@ async fn run() {
         }
 
         // the clock stops when the game is won, or when nobody has moved for a minute
-        if settled && !g.solved() && now - g.active < 60.0 {
+        if settled && !press && !g.solved() && now - g.active < 60.0 {
             g.slot_mut().secs += dt;
         }
         if now - g.saved > 5.0 {
@@ -849,16 +950,20 @@ async fn run() {
                 extra = Some(Sheet::new(ew, eh, px, screen));
             }
             let x = extra.as_mut().unwrap();
-            let key = format!("{:?}", g.hover);
+            let key = if press { format!("{:?} {:?} {}", g.hover, update::state(), update::saved()) } else { format!("{:?}", g.hover) };
             if x.ink_key != key || x.again {
                 x.again = x.ink_key != key;
                 let first = x.ink_key.is_empty();
-                draw_extra(x, &pen, &g, eu);
+                if press {
+                    draw_press(x, &pen, &g, eu);
+                } else {
+                    draw_extra(x, &pen, &g, eu);
+                }
                 x.ink_key = key;
                 x.seed = 9.0;
                 x.stale = true;
                 if first && !landed {
-                    g.won = Some(get_time());
+                    *if press { &mut g.press } else { &mut g.won } = Some(get_time());
                 }
             }
             print(x, &shaders);
@@ -897,7 +1002,13 @@ async fn run() {
         }
         let f = front.as_ref().unwrap();
         lay_down(f, &shaders, c + vec2(sw * 1.05, -sh * 0.10) * (1.0 - ease), 1.0, 0.16 * (1.0 - ease), 1.0 - ease);
-        if let (Some(x), Some(t)) = (&extra, g.won) {
+        if let (Some(x), true, Some(t)) = (&extra, press, g.press) {
+            // laid down flat: the spin is for winning
+            let k = ((now - t) / 0.25).clamp(0.0, 1.0) as f32;
+            let e = 1.0 - (1.0 - k).powi(3);
+            draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.04, 0.02, 0.01, 0.50 * k));
+            lay_down(x, &shaders, eo + vec2(ew, eh) / 2.0 - vec2(0.0, 26.0) * (1.0 - e), 1.0 + 0.10 * (1.0 - e), 0.0, 0.35 + 0.6 * (1.0 - e));
+        } else if let (Some(x), true, Some(t)) = (&extra, won, g.won) {
             let k = ((now - t) / 1.0).clamp(0.0, 1.0) as f32;
             let e = 1.0 - (1.0 - k).powi(3);
             draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.04, 0.02, 0.01, 0.50 * k));

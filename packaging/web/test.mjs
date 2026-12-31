@@ -1,0 +1,147 @@
+// Does the web app keep its promise? Plays it in a real (headless) browser against a
+// website that goes down, vanishes, changes hands, or sends bad updates.
+//   node packaging/web/test.mjs [SHOTS_DIR]     after packaging/build-web.sh
+// OLD_SITE=dir   also tests moving on from a 0.2.0 copy.   BROWSER=path   Chromium-type
+import { spawn, execFileSync } from "node:child_process";
+import fs from "node:fs"; import http from "node:http"; import os from "node:os"; import path from "node:path";
+const ROOT = path.resolve(import.meta.dirname, "../.."), SITE = ROOT + "/target/web", SHOTS = process.argv[2];
+const BROWSER = process.env.BROWSER || "/opt/brave.com/brave/brave-browser";
+const W = fs.mkdtempSync(path.join(os.tmpdir(), "newshound-web-"));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (f, ms = 25000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) { const v = await f(); if (v) return v; } return null; };
+
+// a changed copy of the site; js is added to the game's script
+const variant = (name, version, js) => {
+  const d = `${W}/${name}`; fs.cpSync(SITE, d, { recursive: true });
+  const f = d + "/newshound.js"; fs.writeFileSync(f, js + "\n" + fs.readFileSync(f, "utf8"));
+  execFileSync("python3", [ROOT + "/packaging/web/edition.py", d, version]);
+  return d;
+};
+const V2 = variant("v2", "9.0.0", 'window.MARK = "v2";');
+const DEAD = variant("dead", "9.1.0", 'window.MARK = "dead"; throw new Error("broken version");');
+const BAD = variant("bad", "9.2.0", 'window.MARK = "bad";');
+fs.truncateSync(BAD + "/newshound.wasm", 500000);
+const OLDER = variant("older", "0.0.1", 'window.MARK = "older";');
+
+const website = async (dir) => {
+  const s = { dir, mode: "up", asked: [] };
+  const h = http.createServer((q, r) => {
+    const p = q.url.split("?")[0]; s.asked.push(p);
+    if (s.mode === "gone") { r.writeHead(404, { "Content-Type": "text/html" }); return r.end("<h1>Not found</h1>"); }
+    if (s.mode === "parked") { r.writeHead(200, { "Content-Type": "text/html" }); return r.end("<h1>This domain is for sale</h1>"); }
+    const f = s.dir + (p === "/" ? "/index.html" : p);
+    if (!fs.existsSync(f)) { r.writeHead(404); return r.end(); }
+    const type = { html: "text/html", js: "text/javascript", wasm: "application/wasm", png: "image/png", json: "application/json" }[f.split(".").pop()] || "application/octet-stream";
+    r.writeHead(200, { "Content-Type": type, "Cache-Control": "no-cache" }); r.end(fs.readFileSync(f));
+  });
+  await new Promise((ok) => h.listen(0, "127.0.0.1", ok));
+  s.url = `http://localhost:${h.address().port}/`;
+  s.down = () => { h.close(); h.closeAllConnections(); };
+  return s;
+};
+
+const browser = async (name) => {
+  const prof = `${W}/prof-${name}`; let ps, ws, id = 0, wait = {};
+  const send = (method, params = {}) => new Promise((r) => { wait[++id] = r; ws.send(JSON.stringify({ id, method, params })); });
+  const b = {
+    async start() {
+      fs.rmSync(prof + "/DevToolsActivePort", { force: true });
+      ps = spawn(BROWSER, ["--headless=new", "--remote-debugging-port=0", "--user-data-dir=" + prof, "--no-first-run", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--mute-audio", "about:blank"], { stdio: "ignore", detached: true });
+      const port = await until(() => fs.existsSync(prof + "/DevToolsActivePort") && fs.readFileSync(prof + "/DevToolsActivePort", "utf8").split("\n")[0]);
+      const t = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((x) => x.type === "page"));
+      ws = new WebSocket(t.webSocketDebuggerUrl); await new Promise((r) => (ws.onopen = r));
+      ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id) wait[d.id](d.result || d.error); };
+      await send("Page.enable"); await send("Runtime.enable");
+      await b.size(820, 1180);
+    },
+    size: (w, h) => send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: true }),
+    async stop() { await Promise.race([send("Browser.close"), sleep(2000)]); try { process.kill(-ps.pid); } catch {} await sleep(400); },
+    ev: async (e) => (await send("Runtime.evaluate", { expression: e, awaitPromise: true })).result?.value,
+    // open the address; which copy came up, or why nothing did
+    async open(url) {
+      await send("Page.navigate", { url: "about:blank" });
+      const nav = await send("Page.navigate", { url });
+      if (nav.errorText) return nav.errorText;
+      await until(() => b.ev('document.readyState==="complete"'));
+      const up = await until(() => b.ev('!!document.getElementById("glcanvas") && !document.getElementById("splash")'), 9000);
+      return (up ? "" : "stuck ") + (await b.ev('window.MARK || (document.getElementById("glcanvas") ? "v1" : document.body.innerText)'));
+    },
+    kept: () => until(() => b.ev("document.getElementById('glcanvas').dataset.kept")),
+    async key(code, key) { for (const type of ["keyDown", "keyUp"]) { await send("Input.dispatchKeyEvent", { type, code, key, windowsVirtualKeyCode: key.length > 1 ? 13 : key.toUpperCase().charCodeAt(0) }); await sleep(120); } },
+    state: () => b.ev("document.getElementById('glcanvas').dataset.update"),
+    // the Updates button, then "Check for updates"; the answer
+    async update() {
+      // (a busy computer draws slowly: press again if the game hadn't put the sheet up yet)
+      const before = await b.state(); await b.ev("delete document.getElementById('glcanvas').dataset.update");
+      let pressed = 0; await b.key("KeyU", "u");
+      for (; pressed < 8 && !(await b.state()); pressed++) { await sleep(1000); await b.key("Enter", "Enter"); }
+      const done = await until(async () => { const s = await b.state(); return s && !["checking", "fetching"].includes(s) && s; });
+      return done || `stuck: ${await b.state()} after ${pressed} presses (was ${before})`;
+    },
+    caches: () => b.ev("caches.keys().then(k=>k.filter(n=>n!=='newshound-kept').length)"),
+    async shot(n) { if (SHOTS) { await sleep(500); fs.writeFileSync(`${SHOTS}/${n}.png`, Buffer.from((await send("Page.captureScreenshot")).data, "base64")); } },
+  };
+  await b.start(); return b;
+};
+
+const tests = {
+  async "website down"(b, s, is) {
+    is("first visit", await b.open(s.url), "v1"); is("kept", !!(await b.kept()), true);
+    s.down(); await b.stop(); await b.start();
+    for (let i = 0; i < 3; i++) is("opens " + i, await b.open(s.url), "v1");
+    is("opens with ?query", await b.open(s.url + "?from=home"), "v1");
+    is("opens index.html", await b.open(s.url + "index.html"), "v1");
+    is("download page, offline", await b.open(s.url + "get/"), "v1");
+    is("check", await b.update(), "away"); await b.shot("away"); is("still opens", await b.open(s.url), "v1");
+  },
+  async "website gone, then sold"(b, s, is) {
+    await b.open(s.url); await b.kept();
+    s.mode = "gone"; for (let i = 0; i < 2; i++) is("gone " + i, await b.open(s.url), "v1");
+    is("check, gone", await b.update(), "away");
+    s.mode = "parked"; await b.stop(); await b.start();
+    for (let i = 0; i < 3; i++) is("sold " + i, await b.open(s.url), "v1");
+    is("check, sold", await b.update(), "spoiled"); is("after", await b.open(s.url), "v1");
+  },
+  async "update only when asked"(b, s, is) {
+    await b.open(s.url); await b.kept(); await sleep(2000); is("nothing newer", await b.update(), "latest"); await b.shot("latest");
+    const save = JSON.stringify({ slots: [null, { seed: 7, theme: 0, issue: 1, found: [2], clues: [], secs: 50 }, null], best: [null, 61, null], solved: [0, 4, 0], level: 1, issue: 1, muted: true });
+    s.dir = V2; s.asked = []; for (let i = 0; i < 3; i++) is("not by itself " + i, await b.open(s.url), "v1");
+    is("asked the site only for sw.js", s.asked.filter((p) => p !== "/sw.js").join(), "");
+    await b.open("about:blank"); await b.open(s.url + "edition.json").catch(() => {});
+    await b.ev(`localStorage.setItem("newshound-save",${JSON.stringify(save)});localStorage.setItem("newshound-save-at",Date.now()+1e6)`);
+    is("v1 again", await b.open(s.url), "v1"); is("update", await b.update(), "ready"); await b.shot("ready");
+    await b.key("Enter", "Enter"); is("opens new", await until(() => b.ev("window.MARK")), "v2");
+    await until(() => b.ev('!document.getElementById("splash")')); await sleep(2500);
+    is("one copy left", await b.caches(), 1); is("best time kept", await b.ev('JSON.parse(localStorage.getItem("newshound-save")).best[1]'), 61);
+    s.dir = OLDER; is("never backwards", await b.update(), "latest");
+    s.down(); await b.stop(); await b.start(); is("new one offline", await b.open(s.url), "v2");
+  },
+  async "spoiled update"(b, s, is) {
+    await b.open(s.url); await b.kept(); s.dir = BAD;
+    is("refused", await b.update(), "spoiled"); is("no leftovers", await b.caches(), 1); await b.shot("spoiled");
+    s.down(); is("old one opens", await b.open(s.url), "v1");
+  },
+  async "update that can't start"(b, s, is) {
+    await b.open(s.url); await b.kept(); s.dir = DEAD; is("taken", await b.update(), "ready"); s.down();
+    is("try 1", await b.open(s.url), "stuck dead"); is("try 2", await b.open(s.url), "stuck dead");
+    is("back to the old one", await b.open(s.url), "v1"); is("and stays", await b.open(s.url), "v1");
+  },
+};
+if (process.env.OLD_SITE) tests["moving on from 0.2.0"] = async (b, s, is) => {
+  is("0.2.0", await b.open(s.url), "v1"); await until(() => b.ev("caches.keys().then(k=>k.length)")); await sleep(1500);
+  s.dir = SITE; await b.open(s.url); await until(() => b.ev("caches.has('newshound-kept')")); await sleep(1000);
+  is("0.3", await b.open(s.url), "v1"); is("kept", !!(await b.kept()), true); is("one copy", await b.caches(), 1);
+  s.down(); is("offline", await b.open(s.url), "v1"); is("has Updates", await b.update(), "away");
+};
+
+const only = process.env.ONLY; let bad = 0;
+await Promise.all(Object.entries(tests).filter(([n]) => !only || n.includes(only)).map(async ([name, run], i) => {
+  const s = await website(name.includes("0.2.0") ? process.env.OLD_SITE : SITE); let b, n = 0;
+  const wrong = [], is = (what, got, want) => { n++; if (got !== want) wrong.push(`${what}: got ${JSON.stringify(got)}, wanted ${JSON.stringify(want)}`); };
+  try { b = await browser("p" + i); await run(b, s, is); } catch (e) { wrong.push(String(e.stack).slice(0, 300)); }
+  if (b) await b.stop();
+  s.down(); bad += wrong.length;
+  console.log(wrong.length ? "FAIL" : "ok  ", name, `(${n} checks)`, wrong.map((w) => "\n      " + w).join(""));
+}));
+fs.rmSync(W, { recursive: true, force: true });
+process.exit(bad ? 1 : 0);

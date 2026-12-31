@@ -3,6 +3,9 @@
 # container. Needs podman, and rustup with the x86_64-pc-windows-gnu target.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# where Updates looks (src/update.rs has the usual place)
+[ -f packaging/web/local.env ] && . packaging/web/local.env
+export NEWSHOUND_UPDATE_URL=${NEWSHOUND_UPDATE_URL:-https://github.com/techytj/newshound/releases/latest/download/edition.json}
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 mkdir -p dist
 if ! podman image exists localhost/newshound-windows; then
@@ -22,7 +25,7 @@ if [ ! -f $GL/opengl32.dll ]; then
 fi
 RUST="$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu"
 podman run --rm --security-opt label=disable -v "$PWD:/w" -v "$RUST:/rust:ro" -v "$HOME/.cargo/registry:/cargo/registry" \
-  -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/w/target/windows -e V="$V" -w /w localhost/newshound-windows bash -euo pipefail -c '
+  -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/w/target/windows -e V="$V" -e NEWSHOUND_UPDATE_URL -w /w localhost/newshound-windows bash -euo pipefail -c '
   PATH=/rust/bin:$PATH CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
     cargo build --release --locked --offline --target x86_64-pc-windows-gnu
   makensis -V2 -DVERSION=$V -DBIN=/w/target/windows/x86_64-pc-windows-gnu/release/newshound.exe -DSOFTGL=/w/target/softgl \

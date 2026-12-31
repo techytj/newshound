@@ -5,8 +5,8 @@ each time, and everything but the pictures is sent compressed."""
 import functools, gzip, http.server, os, sys
 
 SITE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "site")
-SMALLER = (".wasm", ".js", ".html", ".webmanifest", ".txt")
-TYPES = {".wasm": "application/wasm", ".webmanifest": "application/manifest+json", ".js": "text/javascript", ".html": "text/html; charset=utf-8"}
+SMALLER = (".wasm", ".js", ".html", ".webmanifest", ".txt", ".json", ".ttf")
+TYPES = {".wasm": "application/wasm", ".webmanifest": "application/manifest+json", ".js": "text/javascript", ".html": "text/html; charset=utf-8", ".apk": "application/vnd.android.package-archive", ".ttf": "font/ttf"}
 
 @functools.lru_cache(maxsize=64)
 def packed(path, changed, size):
@@ -29,6 +29,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         path = self.translate_path(self.path)
         if os.path.isdir(path):
+            if not self.path.split("?")[0].endswith("/"):
+                return super().do_GET()  # sends the browser to the address with the slash
             path = os.path.join(path, "index.html")
         if not path.endswith(SMALLER) or not os.path.isfile(path) or "gzip" not in self.headers.get("Accept-Encoding", ""):
             return super().do_GET()

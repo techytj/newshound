@@ -4,6 +4,9 @@
 # Needs podman, and Rust from rustup.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# where Updates looks (src/update.rs has the usual place)
+[ -f packaging/web/local.env ] && . packaging/web/local.env
+export NEWSHOUND_UPDATE_URL=${NEWSHOUND_UPDATE_URL:-https://github.com/techytj/newshound/releases/latest/download/edition.json}
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 mkdir -p dist
 if ! podman image exists localhost/newshound-linux; then
@@ -14,7 +17,7 @@ C
 fi
 RUST="$HOME/.rustup/toolchains/stable-x86_64-unknown-linux-gnu"
 podman run --rm --security-opt label=disable -v "$PWD:/w" -v "$RUST:/rust:ro" -v "$HOME/.cargo/registry:/cargo/registry" \
-  -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/w/target/linux -e V="$V" -w /w localhost/newshound-linux bash -euo pipefail -c '
+  -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/w/target/linux -e V="$V" -e NEWSHOUND_UPDATE_URL -w /w localhost/newshound-linux bash -euo pipefail -c '
   PATH=/rust/bin:$PATH cargo build --release --locked --offline
   S=/tmp/stage
   install -Dm755 target/linux/release/newshound $S/usr/bin/newshound

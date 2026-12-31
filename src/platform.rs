@@ -1,6 +1,37 @@
 //! What differs between a desktop, an Android phone and a browser: where saves
 //! live, what day it is, and how dense the screen is.
 
+/// Open a web page (MainActivity.openPage, packaging/android/activity-body.java).
+#[cfg(target_os = "android")]
+pub fn open_page(url: &str) {
+    use macroquad::miniquad::native::android::{attach_jni_env, ACTIVITY};
+    let Ok(url) = std::ffi::CString::new(url) else { return };
+    unsafe {
+        let env = attach_jni_env();
+        let activity = ACTIVITY;
+        if env.is_null() || activity.is_null() {
+            return;
+        }
+        let f = &**env;
+        let (Some(new_str), Some(class_of), Some(method), Some(call), Some(failed), Some(clear), Some(del)) =
+            (f.NewStringUTF, f.GetObjectClass, f.GetMethodID, f.CallVoidMethod, f.ExceptionCheck, f.ExceptionClear, f.DeleteLocalRef)
+        else {
+            return;
+        };
+        let text = new_str(env, url.as_ptr());
+        let class = class_of(env, activity);
+        let id = method(env, class, c"openPage".as_ptr(), c"(Ljava/lang/String;)V".as_ptr());
+        if !id.is_null() {
+            call(env, activity, id, text);
+        }
+        if failed(env) != 0 {
+            clear(env);
+        }
+        del(env, text);
+        del(env, class);
+    }
+}
+
 /// Seconds since 1970, and the same in local time.
 pub fn unix_secs() -> f64 {
     macroquad::miniquad::date::now()

@@ -1,6 +1,6 @@
 [package]
 name = "newshound"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "A word search printed like an old newspaper"
 
@@ -12,6 +12,8 @@ chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# Stop Press: asking whether there is a newer version, when the player says so
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [build-dependencies]
 winresource = "0.1"

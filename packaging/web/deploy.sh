@@ -8,8 +8,12 @@ cd "$(dirname "$0")/../.."
 HOST=${NEWSHOUND_WEB_HOST:?set it in packaging/web/local.env}
 PORT=${NEWSHOUND_WEB_PORT:-8771}
 packaging/build-web.sh >/dev/null
+packaging/web/get.py target/get   # the download page, with the packages from packaging/build-all.sh
 ssh "$HOST" 'mkdir -p ~/newshound-web/site ~/.config/systemd/user'
-rsync -a --delete target/web/ "$HOST:newshound-web/site/"
+# edition.json goes last: until then, nobody is told there is something new
+rsync -a --delete --delay-updates target/get/ "$HOST:newshound-web/site/get/"
+rsync -a --delete --delay-updates --exclude=/edition.json --exclude=/get target/web/ "$HOST:newshound-web/site/"
+rsync -a target/web/edition.json "$HOST:newshound-web/site/"
 scp -q packaging/web/serve.py "$HOST:newshound-web/serve.py"
 ssh "$HOST" "cat > ~/.config/systemd/user/newshound-web.service <<UNIT
 [Unit]

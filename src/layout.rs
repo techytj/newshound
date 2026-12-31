@@ -8,6 +8,9 @@ pub enum Btn {
     Clue,
     Sound,
     New,
+    /// Stop Press: the sheet about updates, and its one action
+    Press,
+    Check,
     /// On the "Extra!" sheet
     Next,
     Back,
@@ -60,7 +63,7 @@ impl Lay {
         // (never too small for a finger: this is also a tablet on its side)
         let bh1 = if full { 38.0f32.max(36.0 * u) } else { 34.0f32.max(30.0 * u) };
         let bg = 7.0 * u;
-        let rows: &[&[Btn]] = if full { &[&LEVELS, &[Btn::Clue, Btn::Sound], &[Btn::New]] } else { &[&LEVELS, &[Btn::Clue, Btn::Sound, Btn::New]] };
+        let rows: &[&[Btn]] = if full { &[&LEVELS, &[Btn::Clue, Btn::Sound, Btn::Press], &[Btn::New]] } else { &[&LEVELS, &[Btn::Clue, Btn::Sound, Btn::Press, Btn::New]] };
         let by = h - m - rows.len() as f32 * (bh1 + bg) + bg;
         let mut buttons = vec![];
         for (j, row) in rows.iter().enumerate() {
@@ -106,10 +109,16 @@ impl Lay {
         let grid = Rect::new((w - side) / 2.0, gy + title_h, side, side);
         let wy = grid.y + side + 14.0 * u;
         let bw = (cw - 2.0 * bg) / 3.0;
-        let buttons = [Btn::Level(0), Btn::Level(1), Btn::Level(2), Btn::Clue, Btn::Sound, Btn::New]
+        let buttons = [Btn::Level(0), Btn::Level(1), Btn::Level(2), Btn::Clue, Btn::Sound, Btn::Press, Btn::New]
             .iter()
             .enumerate()
-            .map(|(i, b)| (*b, Rect::new(m + (i % 3) as f32 * (bw + bg), by + (i / 3) as f32 * (bh + bg), bw, bh)))
+            .map(|(i, b)| {
+                if i < 3 {
+                    return (*b, Rect::new(m + i as f32 * (bw + bg), by, bw, bh));
+                }
+                let w4 = (cw - 3.0 * bg) / 4.0;
+                (*b, Rect::new(m + (i - 3) as f32 * (w4 + bg), by + bh + bg, w4, bh))
+            })
             .collect();
         Lay {
             w, u, mast, strip, grid, cols, buttons,
