@@ -2,11 +2,11 @@
 
 A word search printed like an old newspaper, for Windows, Linux, Android, iPad, iPhone and the web.
 
-![The front page](docs/page.png)
+![A puzzle](docs/page.png)
 
-Every puzzle is the front page of an old newspaper, with a daft story, an engraving and a list of wanted words. The game writes each one itself, on your device, so it never runs out and never needs the internet. You circle the words with a red pencil and they get crossed off the list.
+Every puzzle is a page of an old newspaper, with big letters and a big list of wanted words, easy on older eyes. The game makes each one itself, on your device, so it never runs out and never needs the internet. You circle the words with a red pencil and they get crossed off the list.
 
-That isn't the end of it. The letters nobody circled spell one more word, to do with the story. Pick them up, put them in order, and Nana makes a proper fuss of you.
+That isn't the end of it. The letters nobody circled spell one more word, to do with the puzzle's theme. Pick them up, put them in order, and Nana makes a proper fuss of you.
 
 ![Putting the missing word together](docs/missing.png)
 
@@ -51,7 +51,7 @@ The web version keeps its whole self on your device from the first visit. If the
 
 You need Rust, then `cargo run --release`. You don't need the ALSA dev package on Linux: `build.rs` links against the normal ALSA library if the dev one is missing.
 
-`cargo test --release` checks the puzzles, the stories, the page layouts and old saved games.
+`cargo test --release` checks the puzzles, the word lists, the page layouts and old saved games.
 
 `packaging/build-all.sh` builds every package into `dist/`. Each script in `packaging/` says what it needs. The web version ends up in `target/web/`. Any web server can host it, but it has to be https for the offline part to work. `node packaging/web/test.mjs` plays it in a browser while its website goes down, vanishes or sends bad updates.
 

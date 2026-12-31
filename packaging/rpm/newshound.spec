@@ -9,7 +9,7 @@ AutoReqProv:    no
 Requires:       alsa-lib, libglvnd-glx, libX11, libXi, libxkbcommon
 
 %description
-Every puzzle is the front page of a new edition, written and drawn on your own
+Big letters, a big word list, and a new puzzle whenever you like, made on your own
 computer. Circle the hidden words with a red pencil, then use the letters left
 over to work out the missing one.
 

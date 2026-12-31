@@ -19,7 +19,7 @@ mod shaders;
 mod update;
 
 use audio::{play, Sounds};
-use editions::{Edition, DESKS};
+use editions::DESKS;
 use layout::{missing_places, name_lay, name_size, Btn, Lay};
 use macroquad::prelude::*;
 use pen::*;
@@ -137,7 +137,6 @@ struct Tile {
 }
 
 struct Game {
-    story: Edition,
     save: Save,
     puzzle: Puzzle,
     found_at: Vec<f64>,
@@ -267,7 +266,6 @@ impl Game {
             kept = Some(p);
         }
         let s = self.slot().clone();
-        self.story = editions::write(s.theme, s.seed);
         self.puzzle = kept.unwrap_or_else(|| {
             let pool = if s.pool.is_empty() { DESKS[s.theme].words[..26].to_vec() } else { strs(&s.pool) };
             Puzzle::old(&pool, level, s.seed)
@@ -492,20 +490,22 @@ fn button(p: &Pen, r: Rect, s: &str, u: f32, lit: bool, hover: bool) {
     let i = 3.4 * u;
     let inner = Rect::new(r.x + i, r.y + i, r.w - 2.0 * i, r.h - 2.0 * i);
     draw_rectangle_lines(inner.x, inner.y, inner.w, inner.h, 1.2 * u, fg);
-    let size = p.fit(s, r.w - 16.0 * u, 17.0 * u, F::Bold);
+    let size = p.fit(s, r.w - 16.0 * u, (r.h * 0.45).max(17.0 * u), F::Bold);
     p.tc(s, r.x + r.w / 2.0, r.y + r.h / 2.0 + size * 0.31, size, F::Bold, fg);
 }
 
 /// Where each word of the list sits: x, baseline, size, width.
 fn word_places(p: &Pen, l: &Lay, words: &[puzzle::Word]) -> Vec<(f32, f32, f32, f32)> {
     let head = if l.broad { 74.0 * l.u } else { 0.0 };
-    let rows = words.len().div_ceil(l.cols);
-    let cw = l.words.w / l.cols as f32;
-    let rh = ((l.words.h - head) / rows as f32).min(33.0 * l.u);
-    let mut size = (rh * 0.74).min(if l.broad { 21.0 } else { 16.0 } * l.u);
-    for w in words {
-        size = size.min(p.fit(&w.text, cw - 10.0 * l.u, size, F::Reg));
-    }
+    // (the last strip on the wide sheet is for the best time)
+    let room = l.words.h - if l.broad { head + 44.0 * l.u } else { 0.0 };
+    let (most, high) = if l.broad { (34.0, 54.0) } else { (24.0, 34.0) };
+    let widest = words.iter().map(|w| p.w(&w.text, 40.0, F::Reg) / 40.0).fold(1.0, f32::max);
+    // as many columns as make the words biggest
+    let fit = |cols: usize| (most * l.u).min(room / words.len().div_ceil(cols) as f32 * 0.76).min((l.words.w / cols as f32 - 12.0 * l.u) / widest);
+    let cols = (1..=4).max_by(|a, b| fit(*a).total_cmp(&fit(*b)).then(b.cmp(a))).unwrap();
+    let (size, rows, cw) = (fit(cols), words.len().div_ceil(cols), l.words.w / cols as f32);
+    let rh = (room / rows as f32).min(high * l.u);
     let place = |(i, w): (usize, &puzzle::Word)| {
         let (c, r) = (i / rows, i % rows);
         (l.words.x + c as f32 * cw, l.words.y + head + rh * (r as f32 + 0.72), size, p.w(&w.text, size, F::Reg))
@@ -521,75 +521,26 @@ fn cell_mid(l: &Lay, n: i32, c: Cell) -> Vec2 {
 fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
     sh.on(&sh.ink);
     let u = l.u;
-    let e = &g.story;
     let lv = &LEVELS[g.save.level];
     let mid = l.w / 2.0;
 
     // masthead
-    let ms = p.fit(NAME, l.mast.w * if l.broad { 0.56 } else { 0.96 }, l.mast.h * 0.92, F::Black);
+    let ms = p.fit(NAME, l.mast.w * 0.96, l.mast.h * 0.92, F::Black);
     p.tc(NAME, mid, l.mast.y + l.mast.h * 0.52 + ms * 0.27, ms, F::Black, INK);
-    if l.broad {
-        let ew = l.mast.w * 0.145;
-        let eh = l.mast.h * 0.68;
-        for (x, a, b) in [(l.mast.x, "All the words", "fit to be found"), (l.mast.right() - ew, "Weather: fair, with", "scattered letters")] {
-            let r = Rect::new(x, l.mast.y + (l.mast.h - eh) * 0.42, ew, eh);
-            frame(r, 1.0 * u);
-            let i = 3.0 * u;
-            frame(Rect::new(r.x + i, r.y + i, r.w - 2.0 * i, r.h - 2.0 * i), 0.5 * u);
-            let s = p.fit("Weather: fair, with", ew - 18.0 * u, 18.0 * u, F::Ital);
-            p.tc(a, r.x + ew / 2.0, r.y + eh * 0.46, s, F::Ital, INK);
-            p.tc(b, r.x + ew / 2.0, r.y + eh * 0.46 + s * 1.2, s, F::Ital, INK);
-        }
-    }
     // dateline between a thick and a thin rule
     let st = l.strip;
     rule(st.x, st.y, st.right(), st.y, 2.4 * u);
     rule(st.x, st.y + 3.4 * u, st.right(), st.y + 3.4 * u, 0.8 * u);
     rule(st.x, st.bottom(), st.right(), st.bottom(), 0.9 * u);
-    let ss = if l.broad { 15.0 } else { 12.5 } * u;
+    let ss = if l.broad { 18.0 } else { 13.0 } * u;
     let sy = st.y + 3.4 * u + (st.h - 3.4 * u) / 2.0 + ss * 0.31;
     p.t(&format!("No. {}", g.slot().issue), st.x + 2.0 * u, sy, ss, F::Reg, INK);
     p.tc(&platform::date(if l.broad { "%A, %B %-d, %Y" } else { "%a, %b %-d, %Y" }), mid, sy, ss, F::Bold, INK);
-    p.tr("Price: one pencil", st.right() - 2.0 * u, sy, ss, F::Reg, INK);
+    p.tr(&format!("Theme: {}", secrets::TOPICS[g.slot().theme]), st.right() - 2.0 * u, sy, ss, F::Reg, INK);
 
-    // the story
-    if let Some(r) = l.story {
-        let mut y = r.y;
-        p.t(&e.kicker, r.x, y + 14.0 * u, 17.0 * u, F::Ital, INK);
-        y += 24.0 * u;
-        let (hs, lines) = p.headline(&e.headline, r.w, 118.0 * u, 40.0 * u);
-        for s in &lines {
-            p.t(s, r.x, y + hs * 0.80, hs, F::Head, INK);
-            y += hs * 1.06;
-        }
-        y += 7.0 * u;
-        rule(r.x, y, r.x + 56.0 * u, y, 1.6 * u);
-        p.t(&e.byline, r.x, y + 20.0 * u, 15.5 * u, F::Ital, INK);
-        y += 32.0 * u;
-        let pic = Rect::new(r.x, y, r.w, r.w * 0.66);
-        sh.picture(g.plate(), pic, 3.5 * u.max(0.8));
-        frame(pic, 1.1 * u);
-        y += pic.h;
-        let cs = p.fit(&e.caption, r.w, 14.0 * u, F::Ital);
-        p.tc(&e.caption, r.x + r.w / 2.0, y + 17.0 * u, cs, F::Ital, INK);
-        y += 29.0 * u;
-        p.column(&e.story, Rect::new(r.x, y, r.w, r.bottom() - y), 12.5f32.min(14.0 * u), 19.0 * u);
-        for x in [(r.right() + l.grid.x) / 2.0, (l.grid.right() + l.words.x) / 2.0] {
-            rule(x, r.y, x, r.bottom(), 0.8 * u);
-        }
-    }
-    if let Some(r) = l.banner {
-        let pw = (r.h * 1.5).min(r.w * 0.5);
-        let pic = Rect::new(r.right() - pw, r.y, pw, r.h);
-        let tw = r.w - pw - 12.0 * u;
-        p.t(&e.kicker, r.x, r.y + 11.0 * u, 13.0 * u, F::Ital, INK);
-        let (hs, lines) = p.headline(&e.headline, tw, r.h - 20.0 * u, 34.0 * u);
-        for (i, s) in lines.iter().enumerate() {
-            p.t(s, r.x, r.y + 18.0 * u + hs * (0.84 + 1.06 * i as f32), hs, F::Head, INK);
-        }
-        let fine = if sh.px > 2.5 { 2.3 } else { 3.2 };
-        sh.picture(g.plate(), pic, fine * u.max(0.8));
-        frame(pic, 1.0 * u);
+    if l.broad {
+        let x = (l.grid.right() + l.words.x) / 2.0;
+        rule(x, l.title.y + 6.0 * u, x, l.buttons.last().unwrap().1.bottom(), 0.8 * u);
     }
 
     // the puzzle
@@ -606,7 +557,7 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
         Stage::Done => "All solved".into(),
         _ => "One word is still missing".into(),
     };
-    let bs = p.fit(&blurb, room, 15.5 * u, F::Ital);
+    let bs = p.fit(&blurb, room, 19.0 * u, F::Ital);
     if bs > 10.0 {
         p.t(&blurb, tx, base, bs, F::Ital, INK);
     }
@@ -620,7 +571,7 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
         for x in 0..n {
             let c = cell_mid(l, n, (x, y));
             let ch = (g.puzzle.at((x, y)) as char).to_string();
-            p.tc(&ch, c.x, c.y + s * 0.235, s * 0.70, F::Bold, INK);
+            p.tc(&ch, c.x, c.y + s * 0.262, s * 0.78, F::Bold, INK);
         }
     }
     if let Some(r) = l.notice {
@@ -650,7 +601,7 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
             1 => "One word still at large".to_string(),
             n => format!("{} words still at large", number(n)),
         };
-        p.t(&s, w.x, w.y + 48.0 * u, p.fit(&s, w.w, 16.0 * u, F::Ital), F::Ital, INK);
+        p.t(&s, w.x, w.y + 48.0 * u, p.fit(&s, w.w, 20.0 * u, F::Ital), F::Ital, INK);
         rule(w.x, w.y + 58.0 * u, w.right(), w.y + 58.0 * u, 1.8 * u);
         rule(w.x, w.y + 61.5 * u, w.right(), w.y + 61.5 * u, 0.7 * u);
     }
@@ -667,8 +618,8 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
             let y = l.words.bottom() - 8.0 * u;
             rule(l.words.x, y - 24.0 * u, l.words.right(), y - 24.0 * u, 0.8 * u);
             let k = g.save.level;
-            p.t(&format!("Best time {}", g.best().map_or("not yet set".into(), clock)), l.words.x, y - 3.0 * u, 15.5 * u, F::Ital, INK);
-            p.tr(&format!("Solved {}", g.save.solved[k]), l.words.right(), y - 3.0 * u, 15.5 * u, F::Ital, INK);
+            p.t(&format!("Best time {}", g.best().map_or("not yet set".into(), clock)), l.words.x, y - 3.0 * u, 20.0 * u, F::Ital, INK);
+            p.tr(&format!("Solved {}", g.save.solved[k]), l.words.right(), y - 3.0 * u, 20.0 * u, F::Ital, INK);
         }
     }
     for &(b, r) in &l.buttons {
@@ -695,15 +646,15 @@ fn draw_missing(p: &Pen, g: &Game, l: &Lay) {
             (Stage::Name, _) => "One word, in pieces".into(),
             _ => "Found, and well done".into(),
         };
-        p.t(&s, r.x, r.y + 48.0 * u, p.fit(&s, r.w, 16.0 * u, F::Ital), F::Ital, INK);
+        p.t(&s, r.x, r.y + 48.0 * u, p.fit(&s, r.w, 20.0 * u, F::Ital), F::Ital, INK);
         rule(r.x, r.y + 58.0 * u, r.right(), r.y + 58.0 * u, 1.8 * u);
         rule(r.x, r.y + 61.5 * u, r.right(), r.y + 61.5 * u, 0.7 * u);
-        let mut size = 17.0 * u;
-        while p.wrap(&text, r.w, size, F::Reg).len() as f32 * size * 1.25 > 84.0 * u {
+        let mut size = 22.0 * u;
+        while p.wrap(&text, r.w, size, F::Reg).len() as f32 * size * 1.25 > 106.0 * u {
             size *= 0.96;
         }
         for (i, s) in p.wrap(&text, r.w, size, F::Reg).iter().enumerate() {
-            p.t(s, r.x, r.y + 84.0 * u + i as f32 * size * 1.25, size, F::Reg, INK);
+            p.t(s, r.x, r.y + 88.0 * u + i as f32 * size * 1.25, size, F::Reg, INK);
         }
     } else {
         let mid = r.x + r.w / 2.0;
@@ -1127,7 +1078,6 @@ async fn run() {
     let save = Save::load();
     let level = arg("--level").and_then(|l| l.parse().ok()).unwrap_or(if save.slots.iter().all(|s| s.is_none()) { 0 } else { save.level }).min(2);
     let mut g = Game {
-        story: editions::write(0, 0),
         save,
         puzzle: Puzzle { size: 1, grid: vec![65], words: vec![], secret: String::new() },
         found_at: vec![],
@@ -1703,6 +1653,7 @@ async fn run() {
         if let Some((file, at)) = &shot {
             if now - start > *at {
                 get_screen_data().export_png(file);
+                println!("grid {:?}", Rect::new(l.grid.x + o.x, l.grid.y + o.y, l.grid.w, l.grid.h));
                 println!("found {}/{} spare {}/{} {:?} fps {}", g.slot().found.len(), g.puzzle.words.len(), g.slot().spare.len(), g.free.len(), g.stage(), get_fps());
                 return;
             }

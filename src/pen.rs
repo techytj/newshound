@@ -85,68 +85,6 @@ impl Pen {
         }
         out
     }
-    /// A headline set as large as fits the box.
-    pub fn headline(&self, s: &str, w: f32, h: f32, max: f32) -> (f32, Vec<String>) {
-        let mut size = max;
-        loop {
-            let l = self.wrap(s, w, size, F::Head);
-            if size < 9.0 || (l.len() as f32 * size * 1.06 <= h && l.iter().all(|x| self.w(x, size, F::Head) <= w)) {
-                return (size, l);
-            }
-            size *= 0.96;
-        }
-    }
-    /// A justified column with a dropped capital, set so the story fills the space.
-    pub fn column(&self, s: &str, r: Rect, min: f32, max: f32) {
-        let mut size = max;
-        let (first, rest) = s.split_at(1);
-        loop {
-            let lead = size * 1.24;
-            let cap = (lead * 2.0 + size * 0.68) / 0.70;
-            let indent = self.w(first, cap, F::Head) + size * 0.35;
-            let (mut lines, mut cur, mut curw): (Vec<Vec<(&str, f32)>>, Vec<(&str, f32)>, f32) = (vec![], vec![], 0.0);
-            let space = self.w("n n", size, F::Reg) - self.w("nn", size, F::Reg);
-            for word in rest.split(' ') {
-                let ww = self.w(word, size, F::Reg);
-                let lim = r.w - if lines.len() < 3 { indent } else { 0.0 };
-                if !cur.is_empty() && curw + space + ww > lim {
-                    lines.push(std::mem::take(&mut cur));
-                    curw = 0.0;
-                }
-                curw += ww + if cur.is_empty() { 0.0 } else { space };
-                cur.push((word, ww));
-            }
-            lines.push(cur);
-            let cap_lines = (r.h / lead) as usize;
-            if lines.len() > cap_lines && size > min {
-                size *= 0.975;
-                continue;
-            }
-            if cap_lines < 4 {
-                return;
-            }
-            let cut = lines.len() > cap_lines;
-            let total = if cut { cap_lines - 1 } else { lines.len() };
-            // spread any last bit of slack between the lines
-            let lead = if cut { lead } else { (r.h / total as f32).min(lead * 1.12) };
-            self.t(first, r.x, r.y + lead * 2.0 + size * 0.80, cap * (lead * 2.0 + size * 0.68) / (size * 3.16), F::Head, INK);
-            for (i, line) in lines.iter().take(total).enumerate() {
-                let x0 = r.x + if i < 3 { indent } else { 0.0 };
-                let words: f32 = line.iter().map(|w| w.1).sum();
-                let gaps = (line.len() - 1).max(1) as f32;
-                let g = if i + 1 == lines.len() { space } else { (r.right() - x0 - words) / gaps };
-                let mut x = x0;
-                for (w, ww) in line {
-                    self.t(w, x, r.y + size * 0.80 + i as f32 * lead, size, F::Reg, INK);
-                    x += ww + g;
-                }
-            }
-            if cut {
-                self.tr("Continued on page 7", r.right(), r.y + size * 0.8 + total as f32 * lead, size, F::Ital, INK);
-            }
-            return;
-        }
-    }
 }
 
 pub fn rule(x0: f32, y0: f32, x1: f32, y1: f32, t: f32) {

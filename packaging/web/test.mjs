@@ -137,7 +137,7 @@ const tests = {
     await b.open(s.url + "edition.json").catch(() => {});
     await b.ev(`localStorage.setItem("newshound-save",${JSON.stringify(save)});localStorage.setItem("newshound-save-at",Date.now()+1e6)`);
     is("opens", await b.open(s.url), "v1"); await sleep(1500); await b.shot("missing-1");
-    const tap = async (i) => { const at = [182 + ((i % 10) + 0.5) * 45.6, 346 + (Math.floor(i / 10) + 0.5) * 45.6]; await touch("touchStart", ...at); await sleep(150); await touch("touchEnd"); await sleep(150); };
+    const tap = async (i) => { const at = [112 + ((i % 10) + 0.5) * 59.57, 188 + (Math.floor(i / 10) + 0.5) * 59.57]; await touch("touchStart", ...at); await sleep(150); await touch("touchEnd"); await sleep(150); };
     const covered = new Set(slot.words.flatMap(([w, a, z]) => [...w].map((_, k) => a[0] + Math.sign(z[0] - a[0]) * k + 10 * (a[1] + Math.sign(z[1] - a[1]) * k))));
     const spare = [...slot.grid].map((_, i) => i).filter((i) => !covered.has(i));
     await tap([...covered][0]); await tap(spare[0]); is("a circled letter doesn't count", await until(() => kept("slots[1].spare.join()")), String(spare[0]));

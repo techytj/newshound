@@ -1,5 +1,5 @@
 //! Where everything goes on the sheet. Three deliberate arrangements:
-//! a broadsheet (desktop), a tall single column (phone) and a small sideways one.
+//! a wide sheet (desktop), a tall single column (phone) and a small sideways one.
 use macroquad::prelude::Rect;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -28,11 +28,8 @@ pub struct Lay {
     pub strip: Rect,
     pub title: Rect,
     pub grid: Rect,
-    pub story: Option<Rect>,
-    pub banner: Option<Rect>,
     pub notice: Option<Rect>,
     pub words: Rect,
-    pub cols: usize,
     pub buttons: Vec<(Btn, Rect)>,
     pub broad: bool,
 }
@@ -44,28 +41,26 @@ impl Lay {
         if w < h * 1.05 {
             Self::tall(w, h, n)
         } else {
-            Self::wide(w, h, n)
+            Self::wide(w, h)
         }
     }
 
-    fn wide(w: f32, h: f32, n: usize) -> Lay {
+    fn wide(w: f32, h: f32) -> Lay {
         let full = h >= 520.0 && w >= 860.0;
         let u = if full { (w / 1360.0).min(h / 860.0).clamp(0.62, 4.0) } else { (h / 400.0).clamp(0.72, 1.3) };
-        let m = if full { 34.0 } else { 14.0 } * u;
-        let (mast_h, strip_h, title_h) = if full { (92.0 * u, 26.0 * u, 46.0 * u) } else { (38.0 * u, 18.0 * u, 30.0 * u) };
+        let m = if full { 28.0 } else { 13.0 } * u;
+        let (mast_h, strip_h, title_h) = if full { (62.0 * u, 28.0 * u, 46.0 * u) } else { (32.0 * u, 18.0 * u, 28.0 * u) };
         let mast = Rect::new(m, m * 0.7, w - 2.0 * m, mast_h);
         let strip = Rect::new(m, mast.y + mast_h, w - 2.0 * m, strip_h);
-        let top = strip.y + strip_h + if full { 16.0 } else { 7.0 } * u;
+        let top = strip.y + strip_h + if full { 10.0 } else { 5.0 } * u;
         let bh = h - m - top;
-        let side = (bh - title_h).min((w - 2.0 * m) * if full { 0.475 } else { 0.5 });
-        let gap = if full { 26.0 } else { 16.0 } * u;
-        let rest = w - 2.0 * m - side - 2.0 * gap;
-        let lw = rest * 0.55;
-        let gx = if full { m + lw + gap } else { m };
+        let side = (bh - title_h).min((w - 2.0 * m) * if full { 0.60 } else { 0.5 });
+        let gap = if full { 34.0 } else { 16.0 } * u;
+        let gx = m;
         let rx = gx + side + gap;
         let rw = w - m - rx;
         // (never too small for a finger: this is also a tablet on its side)
-        let bh1 = if full { 38.0f32.max(36.0 * u) } else { 34.0f32.max(30.0 * u) };
+        let bh1 = if full { 44.0f32.max(50.0 * u) } else { 34.0f32.max(30.0 * u) };
         let bg = 7.0 * u;
         let rows: &[&[Btn]] = if full { &[&LEVELS, &[Btn::Clue, Btn::Sound, Btn::Press], &[Btn::New]] } else { &[&LEVELS, &[Btn::Clue, Btn::Sound, Btn::Press, Btn::New]] };
         let by = h - m - rows.len() as f32 * (bh1 + bg) + bg;
@@ -81,12 +76,9 @@ impl Lay {
         let left = h - m - under;
         Lay {
             w, u, mast, strip, grid, buttons,
-            story: full.then(|| Rect::new(m, top, lw, bh)),
             words: Rect::new(rx, top, rw, by - 14.0 * u - top),
             title: Rect::new(gx, top, side, title_h),
-            banner: None,
             notice: (full && left > 62.0 * u).then(|| Rect::new(gx, under, side, left)),
-            cols: if full { if n <= 12 { 1 } else { 2 } } else if n <= 10 { 2 } else { 3 },
             broad: full,
         }
     }
@@ -101,17 +93,12 @@ impl Lay {
         let bh = 42.0f32.max(42.0 * u);
         let bg = 7.0 * u;
         let by = h - m - 2.0 * bh - bg;
-        let cols = 3;
         // (six rows at least: the missing word needs that much later on)
-        let rows = n.div_ceil(cols).max(6) as f32;
+        let rows = n.div_ceil(3).max(6) as f32;
         let top = strip.y + strip.h + 6.0 * u;
-        let room = by - top - title_h - rows * 21.0 * u - 26.0 * u;
-        // a tablet has width to spare: give some of it up for the headline and the picture
-        let side = if w >= 600.0 { room.min(cw).min((room - 128.0 * u).max(cw * 0.62)) } else { room.min(cw) };
-        let spare = room - side;
-        let bn = if spare > 84.0 * u { (spare - 8.0 * u).min(cw * 0.42) } else { 0.0 };
-        let gy = top + if bn > 0.0 { bn + 10.0 * u } else { 0.0 };
-        let grid = Rect::new((w - side) / 2.0, gy + title_h, side, side);
+        let room = by - top - title_h - rows * 23.0 * u - 26.0 * u;
+        let side = room.min(cw);
+        let grid = Rect::new((w - side) / 2.0, top + title_h, side, side);
         let wy = grid.y + side + 14.0 * u;
         let bw = (cw - 2.0 * bg) / 3.0;
         let buttons = [Btn::Level(0), Btn::Level(1), Btn::Level(2), Btn::Clue, Btn::Sound, Btn::Press, Btn::New]
@@ -126,10 +113,8 @@ impl Lay {
             })
             .collect();
         Lay {
-            w, u, mast, strip, grid, cols, buttons,
-            title: Rect::new(m, gy, cw, title_h),
-            story: None,
-            banner: (bn > 0.0).then(|| Rect::new(m, top + 3.0 * u, cw, bn)),
+            w, u, mast, strip, grid, buttons,
+            title: Rect::new(m, top, cw, title_h),
             notice: None,
             words: Rect::new(m, wy, cw, by - 10.0 * u - wy),
             broad: false,
@@ -142,14 +127,14 @@ impl Lay {
 pub fn missing_places(l: &Lay, n: usize, text: bool) -> (Vec<Rect>, Rect) {
     let (r, u) = (l.words, l.u);
     let gap = 4.0 * u;
-    let s = ((r.w - gap * (n - 1) as f32) / n as f32).min(if l.broad { 46.0 } else { 35.0 } * u);
-    let y = r.y + if l.broad { 170.0 } else if text { 60.0 } else { 27.0 } * u;
+    let s = ((r.w - gap * (n - 1) as f32) / n as f32).min(if l.broad { 58.0 } else { 35.0 } * u);
+    let y = r.y + if l.broad { 196.0 } else if text { 60.0 } else { 27.0 } * u;
     let x = if l.broad { r.x } else { r.x + (r.w - s * n as f32 - gap * (n - 1) as f32) / 2.0 };
     let boxes = (0..n).map(|i| Rect::new(x + i as f32 * (s + gap), y, s, s * 1.12)).collect();
     let by = y + s * 1.12 + 9.0 * u;
-    let bw = r.w.min(330.0 * u);
+    let bw = r.w.min(if l.broad { 420.0 } else { 330.0 } * u);
     let bx = if l.broad { r.x } else { r.x + (r.w - bw) / 2.0 };
-    (boxes, Rect::new(bx, by, bw, (if l.broad { 46.0 } else { 42.0 } * u).max(40.0)))
+    (boxes, Rect::new(bx, by, bw, (if l.broad { 54.0 } else { 42.0 } * u).max(40.0)))
 }
 
 /// The sheet where the letters are put in order.
@@ -228,8 +213,6 @@ mod tests {
             for n in [8, 10, 13, 16, 21, 26] {
                 let l = Lay::new(w, h, n);
                 let mut all = vec![("mast", l.mast), ("strip", l.strip), ("title", l.title), ("grid", l.grid), ("words", l.words)];
-                all.extend(l.story.map(|r| ("story", r)));
-                all.extend(l.banner.map(|r| ("banner", r)));
                 all.extend(l.notice.map(|r| ("notice", r)));
                 all.extend(l.buttons.iter().map(|b| ("button", b.1)));
                 for (k, text) in [(5, true), (5, false), (10, true), (10, false)] {

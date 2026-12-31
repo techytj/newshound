@@ -38,7 +38,7 @@ Depends: libc6 (>= 2.35), libgcc-s1, libasound2t64 | libasound2, libgl1, libx11-
 Maintainer: techytj <31286782+techytj@users.noreply.github.com>
 Homepage: https://github.com/techytj/newshound
 Description: Nana'\''s Puzzle Search, a word search printed like an old newspaper
- Every puzzle is the front page of a new edition, written and drawn on
+ Big letters, a big word list, and a new puzzle whenever you like, made on
  your own computer. Circle the hidden words with a red pencil.
 C
   dpkg-deb --root-owner-group -Zxz --build $D dist/newshound_${V}_amd64.deb
