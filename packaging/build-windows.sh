@@ -29,15 +29,15 @@ podman run --rm --security-opt label=disable -v "$PWD:/w" -v "$RUST:/rust:ro" -v
   PATH=/rust/bin:$PATH CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
     cargo build --release --locked --offline --target x86_64-pc-windows-gnu
   makensis -V2 -DVERSION=$V -DBIN=/w/target/windows/x86_64-pc-windows-gnu/release/newshound.exe -DSOFTGL=/w/target/softgl \
-    -DOUT=/w/dist/Newshound-$V-windows-setup.exe packaging/windows/installer.nsi'
+    -DOUT=/w/dist/Nanas-Puzzle-Search-$V-windows-setup.exe packaging/windows/installer.nsi'
 python3 - "$V" <<'PY'
 import sys, zipfile, glob, os
 v = sys.argv[1]
 exe = "target/windows/x86_64-pc-windows-gnu/release/newshound.exe"
-with zipfile.ZipFile(f"dist/Newshound-{v}-windows-portable.zip", "w", zipfile.ZIP_DEFLATED) as z:
-    z.write(exe, "Newshound/newshound.exe")
-    z.write(exe, "Newshound/softgl/newshound.exe")
-    for f in glob.glob("target/softgl/*.dll"): z.write(f, "Newshound/softgl/" + os.path.basename(f))
-    for f in glob.glob("assets/OFL-*.txt"): z.write(f, "Newshound/fonts/" + os.path.basename(f))
+with zipfile.ZipFile(f"dist/Nanas-Puzzle-Search-{v}-windows-portable.zip", "w", zipfile.ZIP_DEFLATED) as z:
+    z.write(exe, "Nanas Puzzle Search/newshound.exe")
+    z.write(exe, "Nanas Puzzle Search/softgl/newshound.exe")
+    for f in glob.glob("target/softgl/*.dll"): z.write(f, "Nanas Puzzle Search/softgl/" + os.path.basename(f))
+    for f in glob.glob("assets/OFL-*.txt"): z.write(f, "Nanas Puzzle Search/fonts/" + os.path.basename(f))
 PY
 ls -l dist | grep -i windows

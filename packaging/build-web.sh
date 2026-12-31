@@ -25,5 +25,5 @@ def fill(f, **kw):
 fill("newshound.js", WASM_BYTES=str(os.path.getsize(f"{o}/newshound.wasm")))
 PY
 python3 packaging/web/edition.py $O "$V"
-Z="$PWD/dist/Newshound-$V-web.zip"; rm -f "$Z"; (cd $O && zip -q -r "$Z" .)
+Z="$PWD/dist/Nanas-Puzzle-Search-$V-web.zip"; rm -f "$Z"; (cd $O && zip -q -r "$Z" .)
 ls -l $O "$Z"

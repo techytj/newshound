@@ -1,24 +1,32 @@
-# Newshound
+# Nana's Puzzle Search
 
 A word search printed like an old newspaper, for Windows, Linux, Android, iPad, iPhone and the web.
 
 ![The front page](docs/page.png)
 
-Every puzzle is the front page of The Newshound, with a daft story, an engraving and a list of wanted words. The game writes each one itself, on your device, so it never runs out and never needs the internet. You circle the words with a red pencil and they get crossed off the list. Find them all and a special edition spins in.
+Every puzzle is the front page of an old newspaper, with a daft story, an engraving and a list of wanted words. The game writes each one itself, on your device, so it never runs out and never needs the internet. You circle the words with a red pencil and they get crossed off the list.
 
-![The special edition](docs/extra.png)
+That isn't the end of it. The letters nobody circled spell one more word, to do with the story. Pick them up, put them in order, and Nana makes a proper fuss of you.
+
+![Putting the missing word together](docs/missing.png)
+
+![The missing word, found](docs/party.png)
 
 ## Playing
 
 Drag from the first letter of a word to the last, or click the first letter and then the last. Right-click or Esc cancels. On a touch screen, a slip of paper above your finger spells out the letters you've covered.
 
-| Edition | Grid | Words | Directions |
-|---|---|---|---|
-| Morning | 10 x 10 | 8 | across and down |
-| Evening | 13 x 13 | 12 | adds diagonals |
-| Sunday | 16 x 16 | 16 | all eight, including backwards |
+| Edition | Grid | Words | Missing word | Directions |
+|---|---|---|---|---|
+| Morning | 8 x 8 | 8 to 13 | 5 to 7 letters | across and down |
+| Evening | 10 x 10 | 12 to 19 | 7 to 9 letters | adds diagonals |
+| Sunday | 12 x 12 | 16 to 26 | 8 to 10 letters | all eight, including backwards |
+
+When the list is done, tap each letter that isn't in a word (or sweep over several). Then a box opens: tap the letters in order, drag them about, or type. Stuck? The first clue there is a riddle, and each one after that puts a letter in its place.
 
 Each edition keeps its own game in progress. Keys: `1` `2` `3` switch edition, `C` gives a clue, `N` prints a new edition, `M` turns sound on or off, `F11` is full screen.
+
+The game was called Newshound before version 0.4. The program, its packages and its folders still are, so a new version goes in over the old one and finds your games.
 
 Saves are in `~/.local/share/newshound` on Linux and `%APPDATA%\newshound` on Windows. The web version keeps them in the browser.
 
@@ -32,11 +40,11 @@ The web version keeps its whole self on your device from the first visit. If the
 
 | System | File | How |
 |---|---|---|
-| Windows 10/11 | `Newshound-*-windows-setup.exe` | Run it. It isn't code-signed, so SmartScreen may ask: More info, then Run anyway. There's a portable zip too. |
+| Windows 10/11 | `Nanas-Puzzle-Search-*-windows-setup.exe` | Run it. It isn't code-signed, so SmartScreen may ask: More info, then Run anyway. There's a portable zip too. |
 | Fedora | `newshound-*.x86_64.rpm` | `sudo dnf install ./newshound-*.rpm` |
 | Debian 12+, Ubuntu 22.04+ | `newshound_*_amd64.deb` | `sudo apt install ./newshound_*.deb` |
 | Arch | `newshound-*.pkg.tar.zst` | `sudo pacman -U newshound-*.pkg.tar.zst` |
-| Android 7+ | `Newshound-*-android.apk` | Open it on the phone or tablet and allow the install |
+| Android 7+ | `Nanas-Puzzle-Search-*-android.apk` | Open it on the phone or tablet and allow the install |
 | iPad, iPhone | the web version | Open it in Safari, then Share, Add to Home Screen. After that it works offline. |
 
 ## Building

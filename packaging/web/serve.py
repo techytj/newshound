@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serves the web version of Newshound: python3 serve.py [port]   (default 8771)
+"""Serves the web version of Nana's Puzzle Search: python3 serve.py [port]   (default 8771)
 Only reads the "site" folder beside it. Browsers are told to check for a newer copy
 each time, and everything but the pictures is sent compressed."""
 import functools, gzip, http.server, os, sys

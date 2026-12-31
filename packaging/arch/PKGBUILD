@@ -2,7 +2,7 @@
 pkgname=newshound
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc="A word search printed like an old newspaper"
+pkgdesc="Nana's Puzzle Search, a word search printed like an old newspaper"
 arch=('x86_64')
 url="https://github.com/techytj/newshound"
 license=('custom' 'OFL-1.1')

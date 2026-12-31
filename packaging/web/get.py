@@ -6,8 +6,8 @@ os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../.."))
 out = sys.argv[1]
 V = re.search(r'^version = "(.*)"', open("Cargo.toml").read(), re.M)[1]
 ITEMS = [
-    ("Windows", "Windows 10 and 11", [(f"Newshound-{V}-windows-setup.exe", "Installer"), (f"Newshound-{V}-windows-portable.zip", "No install, just unzip")]),
-    ("Android", "Phones and tablets", [(f"Newshound-{V}-android.apk", "App file")]),
+    ("Windows", "Windows 10 and 11", [(f"Nanas-Puzzle-Search-{V}-windows-setup.exe", "Installer"), (f"Nanas-Puzzle-Search-{V}-windows-portable.zip", "No install, just unzip")]),
+    ("Android", "Phones and tablets", [(f"Nanas-Puzzle-Search-{V}-android.apk", "App file")]),
     ("Fedora", "And others that use RPM", [(f"newshound-{V}-1.x86_64.rpm", "Package")]),
     ("Debian and Ubuntu", "Mint and Pop!_OS too", [(f"newshound_{V}_amd64.deb", "Package")]),
     ("Arch Linux", "Manjaro and EndeavourOS too", [(f"newshound-{V}-1-x86_64.pkg.tar.zst", "Package")]),

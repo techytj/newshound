@@ -17,7 +17,7 @@ rsync -a target/web/edition.json "$HOST:newshound-web/site/"
 scp -q packaging/web/serve.py "$HOST:newshound-web/serve.py"
 ssh "$HOST" "cat > ~/.config/systemd/user/newshound-web.service <<UNIT
 [Unit]
-Description=Newshound web version
+Description=Nana's Puzzle Search (web version)
 [Service]
 ExecStart=/usr/bin/python3 %h/newshound-web/serve.py $PORT
 Restart=always

@@ -54,6 +54,7 @@ const browser = async (name) => {
       await send("Page.enable"); await send("Runtime.enable");
       await b.size(820, 1180);
     },
+    send,
     size: (w, h) => send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: true }),
     async stop() { await Promise.race([send("Browser.close"), sleep(2000)]); try { process.kill(-ps.pid); } catch {} await sleep(400); },
     ev: async (e) => (await send("Runtime.evaluate", { expression: e, awaitPromise: true })).result?.value,
@@ -125,6 +126,29 @@ const tests = {
     await b.open(s.url); await b.kept(); s.dir = DEAD; is("taken", await b.update(), "ready"); s.down();
     is("try 1", await b.open(s.url), "stuck dead"); is("try 2", await b.open(s.url), "stuck dead");
     is("back to the old one", await b.open(s.url), "v1"); is("and stays", await b.open(s.url), "v1");
+  },
+  // a page with its list done: sweep up the letters left over by touch, get the word wrong, then right
+  async "the missing word"(b, s, is) {
+    const slot = {"seed":1798734061449686,"theme":0,"issue":1,"grid":"GPLHCWBCNTARIDAAHUSRNAGERMBAEEGWHCAOMIREPNTKELPONFLSHIPWRECKAPORTHOLEKNAUFOGHORNKTSCOMPASSILECAPTAIN","words":[["CABIN",[4,0],[8,4]],["CAPTAIN",[3,9],[9,9]],["COMPASS",[3,8],[9,8]],["CRAB",[3,3],[6,0]],["DECK",[3,1],[3,4]],["FOGHORN",[3,7],[9,7]],["GANGPLANK",[0,0],[0,8]],["HAMMOCK",[3,0],[9,6]],["KELP",[3,4],[6,4]],["LIGHTHOUSE",[2,0],[2,9]],["MAST",[6,3],[9,0]],["PIER",[6,4],[9,1]],["PORTHOLE",[1,6],[8,6]],["PRAWN",[1,0],[1,4]],["REEF",[9,1],[9,4]],["ROPE",[4,2],[7,5]],["SHIPWRECK",[1,5],[9,5]],["WHARF",[5,0],[9,4]]],"secret":"NAUTICAL","found":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17],"clues":[],"secs":40};
+    const save = JSON.stringify({ slots: [null, slot, null], best: [null, 61, null], level: 1, issue: 1, muted: true });
+    const kept = (k) => b.ev(`JSON.parse(localStorage.getItem("newshound-save")).${k}`);
+    const touch = (type, x, y) => b.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+    const type = async (word) => { for (const c of word) { await b.send("Input.dispatchKeyEvent", { type: "keyDown", key: c, code: "Key" + c, text: c, windowsVirtualKeyCode: c.charCodeAt(0) }); await b.send("Input.dispatchKeyEvent", { type: "keyUp", key: c, code: "Key" + c, windowsVirtualKeyCode: c.charCodeAt(0) }); await sleep(90); } };
+    await b.open(s.url + "edition.json").catch(() => {});
+    await b.ev(`localStorage.setItem("newshound-save",${JSON.stringify(save)});localStorage.setItem("newshound-save-at",Date.now()+1e6)`);
+    is("opens", await b.open(s.url), "v1"); await sleep(1500); await b.shot("missing-1");
+    const tap = async (i) => { const at = [182 + ((i % 10) + 0.5) * 45.6, 346 + (Math.floor(i / 10) + 0.5) * 45.6]; await touch("touchStart", ...at); await sleep(150); await touch("touchEnd"); await sleep(150); };
+    const covered = new Set(slot.words.flatMap(([w, a, z]) => [...w].map((_, k) => a[0] + Math.sign(z[0] - a[0]) * k + 10 * (a[1] + Math.sign(z[1] - a[1]) * k))));
+    const spare = [...slot.grid].map((_, i) => i).filter((i) => !covered.has(i));
+    await tap([...covered][0]); await tap(spare[0]); is("a circled letter doesn't count", await until(() => kept("slots[1].spare.join()")), String(spare[0]));
+    for (const i of spare.slice(1)) await tap(i);
+    is("letters picked up", await until(() => kept("slots[1].spare.length")), slot.secret.length);
+    await sleep(2500); await b.shot("missing-2");
+    await type([...slot.secret].reverse().join("")); await sleep(700); await b.shot("missing-3"); is("wrong order", await kept("slots[1].named"), false);
+    for (let i = 0; i < slot.secret.length; i++) { for (const t of ["keyDown", "keyUp"]) await b.send("Input.dispatchKeyEvent", { type: t, key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8 }); await sleep(260); }
+    await type(slot.secret); is("right order", await until(() => kept("slots[1].named")), true); await sleep(3600); await b.shot("missing-4");
+    is("its own best time", await kept("times[1] > 40"), true); is("the old one kept", await kept("best[1]"), 61); is("solved", await kept("solved[1]"), 1);
+    await sleep(3500); await b.shot("missing-5");
   },
 };
 if (process.env.OLD_SITE) tests["moving on from 0.2.0"] = async (b, s, is) => {

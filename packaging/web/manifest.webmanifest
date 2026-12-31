@@ -1,7 +1,7 @@
 {
-  "name": "Newshound",
-  "short_name": "Newshound",
-  "description": "A word search printed like an old newspaper.",
+  "name": "Nana's Puzzle Search",
+  "short_name": "Nana's Puzzle Search",
+  "description": "A word search printed like an old newspaper. Find every word and the letters left over spell one more.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

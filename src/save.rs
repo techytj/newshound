@@ -13,6 +13,17 @@ pub struct Slot {
     pub found: Vec<usize>,
     pub clues: Vec<usize>,
     pub secs: f32,
+    /// The puzzle itself (from version 0.4 on; older games are made again from the seed).
+    pub grid: String,
+    pub words: Vec<(String, (i32, i32), (i32, i32))>,
+    pub secret: String,
+    /// Squares of the leftover letters picked up so far.
+    pub spare: Vec<usize>,
+    /// Clues taken after the list was done, what they gave, and whether it is all over.
+    pub helps: usize,
+    pub hinted: bool,
+    pub given: usize,
+    pub named: bool,
 }
 
 /// Each of the three editions keeps its own game in progress.
@@ -20,7 +31,9 @@ pub struct Slot {
 #[serde(default)]
 pub struct Save {
     pub slots: [Option<Slot>; 3],
+    /// Best times: `best` for the puzzles before version 0.4, `times` for those since.
     pub best: [Option<f32>; 3],
+    pub times: [Option<f32>; 3],
     pub solved: [u32; 3],
     pub level: usize,
     pub issue: u32,

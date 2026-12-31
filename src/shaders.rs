@@ -113,10 +113,35 @@ void main() {
     gl_FragColor = vec4(0.02, 0.008, 0.0, a * a * tint.a);
 }"#;
 
+/// Res is the screen, Seed the time; the tint's alpha is how far it has opened.
+const BURST: &str = r#"
+void main() {
+    vec2 p = (uv - vec2(0.5, 0.42)) * Res;
+    float size = length(Res) * 0.62;
+    float r = length(p) / size;
+    float a = atan(p.y, p.x) + Seed * 0.10;
+    float saw = abs(fract(a * 14.0 / 6.2831853) - 0.5) * 2.0;
+    float ray = smoothstep(-0.02, 0.02, (saw - 0.5) * r);
+    vec3 c = mix(vec3(0.235, 0.030, 0.034), vec3(0.500, 0.068, 0.056), ray);
+    // printed like a poster: the light in the middle is made of dots
+    vec2 q = mat2(0.866, 0.5, -0.5, 0.866) * p / 9.0;
+    float dot_ = length(fract(q) - 0.5);
+    float glow = exp(-r * 2.6);
+    c = mix(c, vec3(0.90, 0.60, 0.20), 0.85 * smoothstep(dot_ - 0.06, dot_ + 0.06, glow * 0.92 - 0.10));
+    c += vec3(0.95, 0.62, 0.22) * glow * glow * (0.42 + 0.05 * sin(Seed * 2.2));
+    c *= 1.0 - 0.55 * smoothstep(0.45, 1.05, r);
+    c *= 0.95 + 0.10 * noise(uv * Res * 0.7);
+    float open = tint.a * 1.75;
+    float rim = smoothstep(open, open - 0.02, r);
+    c = mix(c, vec3(0.97, 0.80, 0.42), (1.0 - smoothstep(0.0, 0.035, open - r)) * step(tint.a, 0.995));
+    gl_FragColor = vec4(c, rim);
+}"#;
+
 pub struct Shaders {
     pub paper: Material,
     pub desk: Material,
     pub shadow: Material,
+    pub burst: Material,
 }
 
 impl Shaders {
@@ -134,6 +159,6 @@ impl Shaders {
             )
             .expect("shader")
         };
-        Shaders { paper: make(PAPER, vec!["Marks".into()], false), desk: make(DESK, vec![], false), shadow: make(SHADOW, vec![], true) }
+        Shaders { paper: make(PAPER, vec!["Marks".into()], false), desk: make(DESK, vec![], false), shadow: make(SHADOW, vec![], true), burst: make(BURST, vec![], true) }
     }
 }

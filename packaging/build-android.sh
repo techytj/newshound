@@ -82,7 +82,7 @@ if [ ! -f "$SIGN/release.keystore" ]; then
   echo "NEW SIGNING KEY: $SIGN/release.keystore (password in $SIGN/release.pass: $PASS)"
   echo "Back these up: every later version must be signed with the same key."
 fi
-OUT="dist/Newshound-$V-android.apk"
+OUT="dist/Nanas-Puzzle-Search-$V-android.apk"
 "$BT/apksigner" sign --ks "$SIGN/release.keystore" --ks-key-alias newshound --ks-pass "file:$SIGN/release.pass" --out "$OUT" "$W/aligned.apk"
 rm -f "$OUT.idsig"
 "$BT/apksigner" verify "$OUT"

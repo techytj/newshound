@@ -58,6 +58,16 @@ impl Pen {
     pub fn tr(&self, s: &str, x: f32, y: f32, size: f32, f: F, c: Color) {
         self.t(s, x - self.w(s, size, f), y, size, f, c);
     }
+    /// One letter or a word about its own middle, at any angle. `cut` is the size it is
+    /// cut at: keep that the same while `size` changes, or each step makes new glyphs.
+    pub fn tilted(&self, s: &str, mid: Vec2, size: f32, cut: f32, f: F, color: Color, rot: f32) {
+        let (font_size, k) = self.raster(cut);
+        let font_scale = k * size / cut;
+        let font = Some(&self.fonts[f as usize]);
+        let w = measure_text(s, font, font_size, font_scale).width;
+        let at = mid + Vec2::from_angle(rot).rotate(vec2(-w / 2.0, size * 0.35));
+        draw_text_ex(s, at.x, at.y, TextParams { font, font_size, font_scale, color, rotation: rot, ..Default::default() });
+    }
     /// The biggest size up to `max` at which `s` is no wider than `w`.
     pub fn fit(&self, s: &str, w: f32, max: f32, f: F) -> f32 {
         max.min(max * w / self.w(s, max, f).max(1.0))
@@ -156,7 +166,7 @@ fn stroke(pts: &[Vec2], w: f32, seed: f32, c: Color) {
 }
 
 /// The loop drawn round a found word, `k` of the way through being drawn.
-pub fn circle_word(a: Vec2, b: Vec2, r: f32, w: f32, seed: f32, k: f32) {
+pub fn circle_word(a: Vec2, b: Vec2, r: f32, w: f32, seed: f32, k: f32, c: Color) {
     let d = b - a;
     let len = d.length().max(0.001);
     let (dir, nor) = (d / len, vec2(-d.y, d.x) / len);
@@ -186,7 +196,7 @@ pub fn circle_word(a: Vec2, b: Vec2, r: f32, w: f32, seed: f32, k: f32) {
             p + vec2(noise(f * 9.0, seed + 5.0) - 0.5, noise(f * 9.0, seed + 9.0) - 0.5) * r * 0.10
         })
         .collect();
-    stroke(&pts, w, seed, RED);
+    stroke(&pts, w, seed, c);
 }
 
 pub fn cross_out(x0: f32, x1: f32, y: f32, w: f32, seed: f32, k: f32) {

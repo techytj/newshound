@@ -1,7 +1,7 @@
 Name:           newshound
 Version:        %{ver}
 Release:        1
-Summary:        A word search printed like an old newspaper
+Summary:        Nana's Puzzle Search, a word search printed like an old newspaper
 License:        LicenseRef-Newshound AND OFL-1.1
 URL:            https://github.com/techytj/newshound
 ExclusiveArch:  x86_64
@@ -10,7 +10,8 @@ Requires:       alsa-lib, libglvnd-glx, libX11, libXi, libxkbcommon
 
 %description
 Every puzzle is the front page of a new edition, written and drawn on your own
-computer. Circle the hidden words with a red pencil.
+computer. Circle the hidden words with a red pencil, then use the letters left
+over to work out the missing one.
 
 %install
 cp -a %{stage}/. %{buildroot}/

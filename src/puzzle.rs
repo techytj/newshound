@@ -28,26 +28,35 @@ pub type Cell = (i32, i32);
 pub struct Level {
     pub name: &'static str,
     pub size: i32,
-    pub words: usize,
     pub dirs: &'static [Cell],
     pub blurb: &'static str,
+    /// how many words, at least and at most
+    words: (usize, usize),
+    /// how long the missing word is
+    secret: (usize, usize),
+    /// size and words in the versions before there was a missing word
+    pub old: (i32, usize),
 }
 
 pub const LEVELS: [Level; 3] = [
-    Level { name: "Morning", size: 10, words: 8, dirs: &[(1, 0), (0, 1)], blurb: "Eight words, running across and down" },
+    Level { name: "Morning", size: 8, dirs: &[(1, 0), (0, 1)], blurb: "running across and down", words: (8, 13), secret: (5, 7), old: (10, 8) },
     Level {
         name: "Evening",
-        size: 13,
-        words: 12,
+        size: 10,
         dirs: &[(1, 0), (0, 1), (1, 1), (1, -1)],
-        blurb: "Twelve words, across, down and aslant",
+        blurb: "across, down and aslant",
+        words: (12, 19),
+        secret: (7, 9),
+        old: (13, 12),
     },
     Level {
         name: "Sunday",
-        size: 16,
-        words: 16,
+        size: 12,
         dirs: &[(1, 0), (0, 1), (1, 1), (1, -1), (-1, 0), (0, -1), (-1, -1), (-1, 1)],
-        blurb: "Sixteen words, in every direction",
+        blurb: "in every direction",
+        words: (16, 26),
+        secret: (8, 10),
+        old: (16, 16),
     },
 ];
 
@@ -61,6 +70,8 @@ pub struct Puzzle {
     pub size: i32,
     pub grid: Vec<u8>,
     pub words: Vec<Word>,
+    /// What the letters left over spell. Empty in a game from before version 0.4.
+    pub secret: String,
 }
 
 /// Never let the random filler spell any of these.
@@ -94,7 +105,161 @@ impl Puzzle {
         hits
     }
 
-    pub fn new(pool: &[&str], level: usize, seed: u64) -> Puzzle {
+    /// A puzzle packed so tightly that the letters in no word are exactly the letters
+    /// of a missing one. Both lists come with the ones to use first in front.
+    pub fn new(pool: &[&str], secrets: &[&str], level: usize, seed: u64) -> Puzzle {
+        let mut rng = Rng::new(seed);
+        loop {
+            if let Some(p) = Self::pack(pool, secrets, &LEVELS[level], &mut rng) {
+                return p;
+            }
+        }
+    }
+
+    fn pack(pool: &[&str], secrets: &[&str], lv: &Level, rng: &mut Rng) -> Option<Puzzle> {
+        let n = lv.size;
+        let at = |c: Cell| (c.1 * n + c.0) as usize;
+        // any of the four missing words that have rested longest will do
+        let mut fit: Vec<&str> = secrets.iter().copied().filter(|s| (lv.secret.0..=lv.secret.1).contains(&s.len())).collect();
+        fit.truncate(4);
+        rng.shuffle(&mut fit);
+        let least = fit.iter().map(|s| s.len()).min()?;
+        let mut p = Puzzle { size: n, grid: vec![0; (n * n) as usize], words: vec![], secret: String::new() };
+        // which ways the words through each square run, so that no two share a line
+        let mut lines = vec![0u8; p.grid.len()];
+        let mut used = [0i32; 8];
+        let lean = if lv.dirs.len() == 2 { 42 } else { 26 };
+        let mut left = p.grid.len();
+        let mut pool: Vec<(i32, &str)> = pool.iter().enumerate().filter(|w| w.1.len() as i32 <= n).map(|(i, w)| (i as i32, *w)).collect();
+        while p.words.len() < lv.words.0 || fit.iter().all(|s| s.len() != left) {
+            if p.words.len() == lv.words.1 {
+                return None;
+            }
+            let mut best: Option<(i32, usize, Cell, usize)> = None;
+            let (hug, loose) = if p.words.len() * 3 < lv.words.0 { (0, 90) } else { (6, 30) };
+            for (k, &(rank, w)) in pool.iter().enumerate() {
+                let last = w.len() as i32 - 1;
+                for (j, d) in lv.dirs.iter().enumerate() {
+                    let axis = 1u8 << [(1, 0), (0, 1), (1, 1), (1, -1)].iter().position(|a| a == d || *a == (-d.0, -d.1)).unwrap();
+                    let span = |d: i32| if d > 0 { 0..n - last } else if d < 0 { last..n } else { 0..n };
+                    for y in span(d.1) {
+                        for x in span(d.0) {
+                            let (mut new, mut snug) = (0, 0);
+                            let fits = w.bytes().enumerate().all(|(i, c)| {
+                                let q = (x + d.0 * i as i32, y + d.1 * i as i32);
+                                let g = p.grid[at(q)];
+                                if g == 0 {
+                                    new += 1;
+                                    // squares with little room round them are the hard ones to fill later
+                                    snug += [(1, 0), (0, 1), (-1, 0), (0, -1)]
+                                        .iter()
+                                        .filter(|s| {
+                                            let r = (q.0 + s.0, q.1 + s.1);
+                                            r.0 < 0 || r.1 < 0 || r.0 >= n || r.1 >= n || p.grid[at(r)] != 0
+                                        })
+                                        .count() as i32;
+                                }
+                                g == 0 || g == c && lines[at(q)] & axis == 0
+                            });
+                            if !fits || new == 0 || left - (new as usize) < least {
+                                continue;
+                            }
+                            // begin anywhere, then grow snug, and cross words where it can be done
+                            let cross = w.len() as i32 - new;
+                            let score = new * 20 + cross.min(3) * 11 + snug * hug - used[j] * lean - rank / 2 + rng.below(loose) as i32;
+                            if best.map_or(true, |b| score > b.0) {
+                                best = Some((score, k, (x, y), j));
+                            }
+                        }
+                    }
+                }
+            }
+            let (_, k, a, j) = best?;
+            let (d, w) = (lv.dirs[j], pool[k].1);
+            let axis = 1u8 << [(1, 0), (0, 1), (1, 1), (1, -1)].iter().position(|a| *a == d || *a == (-d.0, -d.1)).unwrap();
+            let mut b = a;
+            for (i, c) in w.bytes().enumerate() {
+                b = (a.0 + d.0 * i as i32, a.1 + d.1 * i as i32);
+                left -= (p.grid[at(b)] == 0) as usize;
+                p.grid[at(b)] = c;
+                lines[at(b)] |= axis;
+            }
+            used[j] += 1;
+            p.words.push(Word { text: w.to_string(), a, b });
+            // a word inside another would be there twice
+            let rev: String = w.chars().rev().collect();
+            pool.retain(|(_, q)| !q.contains(w) && !w.contains(q) && !q.contains(&rev) && !rev.contains(q));
+        }
+        if !p.sound() || !p.lively(&used[..lv.dirs.len()]) {
+            return None;
+        }
+        // the missing word goes into the gaps, well mixed
+        let gaps: Vec<usize> = (0..p.grid.len()).filter(|&i| p.grid[i] == 0).collect();
+        let aim = *fit.iter().find(|s| s.len() == left)?;
+        let mut mixed = aim.as_bytes().to_vec();
+        for _ in 0..20 {
+            rng.shuffle(&mut mixed);
+            for (&i, &c) in gaps.iter().zip(&mixed) {
+                p.grid[i] = c;
+            }
+            let told = mixed.iter().zip(aim.bytes()).filter(|(a, b)| **a == *b).count() * 2 > aim.len();
+            if !told && p.sound() {
+                p.words.sort_by(|a, b| a.text.cmp(&b.text));
+                p.secret = aim.to_string();
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    /// The puzzle as it was saved, if it was saved whole.
+    pub fn restore(grid: &str, words: &[(String, Cell, Cell)], secret: &str) -> Option<Puzzle> {
+        let size = (1..=30).find(|n| (n * n) as usize == grid.len())?;
+        let on = |c: Cell| (0..size).contains(&c.0) && (0..size).contains(&c.1);
+        if secret.is_empty() || words.is_empty() || !grid.bytes().all(|c| c.is_ascii_uppercase()) {
+            return None;
+        }
+        if words.iter().any(|(t, a, b)| !on(*a) || !on(*b) || t.len() as i32 != (b.0 - a.0).abs().max((b.1 - a.1).abs()) + 1) {
+            return None;
+        }
+        let words = words.iter().map(|(t, a, b)| Word { text: t.clone(), a: *a, b: *b }).collect();
+        let p = Puzzle { size, grid: grid.into(), words, secret: secret.into() };
+        (p.spare().len() == secret.len()).then_some(p)
+    }
+
+    /// No dull pages: words run every way, and the gaps are scattered, not in a row.
+    fn lively(&self, used: &[i32]) -> bool {
+        let n = self.size as usize;
+        let gaps: Vec<usize> = (0..self.grid.len()).filter(|&i| self.grid[i] == 0).collect();
+        let most = |line: &dyn Fn(usize) -> usize| (0..n).map(|k| gaps.iter().filter(|&&i| line(i) == k).count()).max().unwrap_or(0);
+        let fair = self.words.len() as i32 / (used.len() as i32 * 2);
+        used.iter().all(|&u| u >= fair.max(1)) && most(&|i| i % n).max(most(&|i| i / n)) <= (n + 1) / 3
+    }
+
+    /// Every word is there once only, and nothing rude has crept in between them.
+    /// (COCKPIT, CUCUMBER and, backwards, GINGER are innocent.)
+    fn sound(&self) -> bool {
+        let inside = |r: &str| {
+            let back: String = r.chars().rev().collect();
+            self.words.iter().map(|w| w.text.matches(r).count() + if back != r { w.text.matches(&back).count() } else { 0 }).sum::<usize>()
+        };
+        self.words.iter().all(|w| self.count(&w.text) == 1) && RUDE.iter().all(|r| self.count(r) <= inside(r))
+    }
+
+    /// The squares that are in no word, in reading order.
+    pub fn spare(&self) -> Vec<usize> {
+        let mut free = vec![!self.secret.is_empty(); self.grid.len()];
+        for w in &self.words {
+            let d = ((w.b.0 - w.a.0).signum(), (w.b.1 - w.a.1).signum());
+            for i in 0..w.text.len() as i32 {
+                free[((w.a.1 + d.1 * i) * self.size + w.a.0 + d.0 * i) as usize] = false;
+            }
+        }
+        (0..free.len()).filter(|&i| free[i]).collect()
+    }
+
+    /// The puzzles made before version 0.4, for games that were left unfinished.
+    pub fn old(pool: &[&str], level: usize, seed: u64) -> Puzzle {
         let mut rng = Rng::new(seed);
         loop {
             if let Some(p) = Self::attempt(pool, &LEVELS[level], &mut rng) {
@@ -104,7 +269,7 @@ impl Puzzle {
     }
 
     fn attempt(pool: &[&str], lv: &Level, rng: &mut Rng) -> Option<Puzzle> {
-        let n = lv.size;
+        let (n, most) = lv.old;
         let mut pool: Vec<&str> = pool.iter().copied().filter(|w| w.len() as i32 <= n - 1).collect();
         rng.shuffle(&mut pool);
         let mut picked: Vec<&str> = vec![];
@@ -114,12 +279,12 @@ impl Puzzle {
             if picked.iter().all(|p| !p.contains(w) && !w.contains(p) && !p.contains(&rev)) {
                 picked.push(w);
             }
-            if picked.len() == lv.words {
+            if picked.len() == most {
                 break;
             }
         }
         picked.sort_by_key(|w| std::cmp::Reverse(w.len()));
-        let mut p = Puzzle { size: n, grid: vec![0; (n * n) as usize], words: vec![] };
+        let mut p = Puzzle { size: n, grid: vec![0; (n * n) as usize], words: vec![], secret: String::new() };
         for (i, w) in picked.iter().enumerate() {
             let last = w.len() as i32 - 1;
             let mut best: Option<(i32, Cell, Cell)> = None;
@@ -189,48 +354,77 @@ impl Puzzle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editions::{word_pool, DESKS};
+    use crate::editions::{secret_pool, word_pool, DESKS};
 
-    #[test]
-    fn every_edition_prints() {
-        for theme in 0..DESKS.len() {
-            for lv in 0..3 {
-                let mut recent = vec![];
-                for seed in 0..60 {
-                    let pool = word_pool(theme, &recent, seed);
-                    let pool: Vec<&str> = pool.iter().map(|s| s.as_str()).collect();
-                    let p = Puzzle::new(&pool, lv, seed);
-                    assert_eq!(p.words.len(), LEVELS[lv].words);
-                    assert!(p.grid.iter().all(|c| c.is_ascii_uppercase()));
-                    for w in &p.words {
-                        assert_eq!(p.count(&w.text), 1);
-                        let d = ((w.b.0 - w.a.0).signum(), (w.b.1 - w.a.1).signum());
-                        assert!(LEVELS[lv].dirs.contains(&d));
-                        recent.push(w.text.clone());
-                    }
-                }
-            }
-        }
+    fn make(t: usize, lv: usize, seed: u64) -> Puzzle {
+        let (pool, secrets) = (word_pool(t, &[], seed), secret_pool(t, &[], seed));
+        Puzzle::new(&pool.iter().map(|w| w.as_str()).collect::<Vec<_>>(), &secrets.iter().map(|w| w.as_str()).collect::<Vec<_>>(), lv, seed)
     }
 
-    /// Saved games from version 0.1 kept only a seed: it must still give the same grid.
     #[test]
-    fn old_saves_keep_their_puzzle() {
-        let p = Puzzle::new(&DESKS[0].words[..26], 1, 7);
+    fn every_edition_hides_a_missing_word() {
+        let desk = |t: usize| {
+            for lv in 0..3 {
+                let (mut ways, mut told, mut slow, mut count) = ([0; 8], std::collections::HashSet::new(), 0.0f64, vec![]);
+                for seed in 0..60 {
+                    let t0 = std::time::Instant::now();
+                    let p = make(t, lv, seed);
+                    slow = slow.max(t0.elapsed().as_secs_f64());
+                    let l = &LEVELS[lv];
+                    assert!((l.words.0..=l.words.1).contains(&p.words.len()));
+                    assert!(p.grid.iter().all(|c| c.is_ascii_uppercase()));
+                    for w in &p.words {
+                        assert_eq!(p.count(&w.text), 1, "{} desk {t} level {lv} seed {seed}", w.text);
+                        let d = ((w.b.0 - w.a.0).signum(), (w.b.1 - w.a.1).signum());
+                        ways[l.dirs.iter().position(|q| *q == d).expect("a direction this edition doesn't use")] += 1;
+                    }
+                    // what nobody circled is the missing word, but not in order
+                    let left: String = p.spare().iter().map(|&i| p.grid[i] as char).collect();
+                    let sorted = |s: &str| { let mut v = s.as_bytes().to_vec(); v.sort(); v };
+                    assert_eq!(sorted(&left), sorted(&p.secret));
+                    assert_ne!(left, p.secret);
+                    // and they are scattered about
+                    let n = p.size as usize;
+                    for k in 0..n {
+                        assert!(p.spare().iter().filter(|&&i| i % n == k).count() <= (n + 1) / 3 && p.spare().iter().filter(|&&i| i / n == k).count() <= (n + 1) / 3);
+                    }
+                    assert!((l.secret.0..=l.secret.1).contains(&left.len()));
+                    assert!(!DESKS[t].words.contains(&p.secret.as_str()));
+                    count.push(p.words.len());
+                    told.insert(p.secret);
+                }
+                let (all, few) = (ways.iter().sum::<i32>(), *ways[..LEVELS[lv].dirs.len()].iter().min().unwrap());
+                println!("desk {t} level {lv}: {}..{} words, {} secrets, slowest {:.0} ms, ways {ways:?}", count.iter().min().unwrap(), count.iter().max().unwrap(), told.len(), slow * 1e3);
+                assert!(few * LEVELS[lv].dirs.len() as i32 * 4 > all, "leans on some directions: {ways:?}");
+                assert!(told.len() >= 5, "always the same missing words: {told:?}");
+            }
+        };
+        std::thread::scope(|s| (0..DESKS.len()).for_each(|t| drop(s.spawn(move || desk(t)))));
+    }
+
+    #[test]
+    fn old_games_keep_their_puzzle() {
+        let p = Puzzle::old(&DESKS[0].words[..26], 1, 7);
         assert_eq!(&p.grid[..13], b"RJVPWWTAOOLPK");
-        assert_eq!(p.words[0].text, "BEACON");
-        assert_eq!(p.words[11].text, "WHARF");
+        assert_eq!((p.words[0].text.as_str(), p.words[11].text.as_str()), ("BEACON", "WHARF"));
+        assert!(p.spare().is_empty());
     }
 
     #[test]
     fn same_seed_same_puzzle() {
-        let w = DESKS[0].words;
-        assert_eq!(Puzzle::new(w, 2, 9).grid, Puzzle::new(w, 2, 9).grid);
+        let (a, b) = (make(3, 2, 9), make(3, 2, 9));
+        assert_eq!((&a.grid, &a.secret), (&b.grid, &b.secret));
+        // and it comes back from a save just as it was
+        let saved: Vec<_> = a.words.iter().map(|w| (w.text.clone(), w.a, w.b)).collect();
+        let grid = String::from_utf8(a.grid.clone()).unwrap();
+        let c = Puzzle::restore(&grid, &saved, &a.secret).unwrap();
+        assert_eq!((c.size, &c.grid, c.spare()), (a.size, &a.grid, a.spare()));
+        assert!(Puzzle::restore(&grid[1..], &saved, &a.secret).is_none() && Puzzle::restore(&grid, &saved[1..], &a.secret).is_none());
     }
 
     #[test]
     fn drags_snap_and_find() {
-        let p = Puzzle::new(DESKS[1].words, 2, 4);
+        let p = make(1, 2, 4);
         for (i, w) in p.words.iter().enumerate() {
             // a shaky hand, a third of a cell off
             let (dx, dy) = ((w.b.0 - w.a.0) as f32 + 0.3, (w.b.1 - w.a.1) as f32 - 0.3);

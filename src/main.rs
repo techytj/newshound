@@ -1,4 +1,5 @@
-//! The Newshound: a word search printed like an old newspaper.
+//! Nana's Puzzle Search: a word search printed like an old newspaper. When every word is
+//! found, the letters nobody circled spell one more.
 //!
 //! The sheet is drawn in two layers, ink and red pencil, finer than the screen; the
 //! paper shader then multiplies both onto aged newsprint. That is only done when
@@ -8,23 +9,25 @@ mod audio;
 mod editions;
 mod engrave;
 mod layout;
+mod party;
 mod pen;
 mod platform;
 mod puzzle;
 mod save;
+mod secrets;
 mod shaders;
 mod update;
 
 use audio::{play, Sounds};
 use editions::{Edition, DESKS};
-use layout::{Btn, Lay};
+use layout::{missing_places, name_lay, name_size, Btn, Lay};
 use macroquad::prelude::*;
 use pen::*;
 use puzzle::{Cell, Puzzle, LEVELS};
 use save::{Save, Slot};
 use shaders::Shaders;
 
-const NAME: &str = "The Newshound";
+const NAME: &str = "Nana's Puzzle Search";
 const LOOP_T: f64 = 0.5;
 
 pub fn arg(name: &str) -> Option<String> {
@@ -77,6 +80,10 @@ impl Sheet {
         set_camera(&Camera2D { render_target: Some(rt.clone()), ..Camera2D::from_display_rect(Rect::new(0.0, 0.0, self.w, self.h)) });
         clear_background(WHITE);
     }
+    /// The same, to carry on with what is there already.
+    fn over(&self, rt: &RenderTarget) {
+        set_camera(&Camera2D { render_target: Some(rt.clone()), ..Camera2D::from_display_rect(Rect::new(0.0, 0.0, self.w, self.h)) });
+    }
     /// The engraving, cut afresh whenever its size changes so its lines stay crisp.
     fn picture(&mut self, (theme, mirror): (usize, bool), r: Rect, period: f32) {
         let (w, h) = ((r.w * self.px).round() as usize, (r.h * self.px).round() as usize);
@@ -98,6 +105,37 @@ struct Input {
     cancel: bool,
 }
 
+/// How far along this page is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Stage {
+    /// circling the words on the list
+    Find,
+    /// picking up the letters nobody circled
+    Gather,
+    /// putting them in order
+    Name,
+    Done,
+}
+
+/// The sheet lying on top of the page.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Pop {
+    Press,
+    Name,
+    Extra,
+}
+
+/// One letter of the missing word: in a box, or still loose.
+struct Tile {
+    ch: char,
+    home: usize,
+    slot: Option<usize>,
+    /// put there by a clue: it stays
+    fixed: bool,
+    pos: Vec2,
+    size: f32,
+}
+
 struct Game {
     story: Edition,
     save: Save,
@@ -111,6 +149,22 @@ struct Game {
     won: Option<f64>,
     /// Stop Press is open, since when
     press: Option<f64>,
+    /// so is the sheet for the missing word
+    naming: Option<f64>,
+    /// squares no word covers, and when each letter was picked up
+    free: Vec<usize>,
+    spare_at: Vec<f64>,
+    /// when the last word on the list was found
+    listed: f64,
+    tiles: Vec<Tile>,
+    /// the letter being moved: which, where it is held, where that began, really moved
+    drag: Option<(usize, Vec2, Vec2, bool)>,
+    /// all the letters are in, but in the wrong order, since when
+    wrong: Option<f64>,
+    /// the missing word was found: the party began then, and its backdrop closed then
+    party: Option<f64>,
+    party_over: f64,
+    sweep: Option<Cell>,
     record: bool,
     confirm: f64,
     slide: f64,
@@ -119,11 +173,23 @@ struct Game {
     hover: Option<Btn>,
 }
 
+fn strs(v: &[String]) -> Vec<&str> {
+    v.iter().map(|s| s.as_str()).collect()
+}
 fn clock(s: f32) -> String {
     format!("{}:{:02}", s as u32 / 60, s as u32 % 60)
 }
-fn number(n: usize) -> &'static str {
-    ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen"][n]
+fn number(n: usize) -> String {
+    const N: [&str; 20] = [
+        "No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen",
+        "Nineteen",
+    ];
+    match n {
+        0..=19 => N[n].into(),
+        20 => "Twenty".into(),
+        21..=29 => format!("Twenty-{}", N[n - 20].to_lowercase()),
+        _ => n.to_string(),
+    }
 }
 
 impl Game {
@@ -137,35 +203,99 @@ impl Game {
     fn plate(&self) -> (usize, bool) {
         (self.slot().theme, self.slot().seed / 7 % 2 == 1)
     }
+    fn stage(&self) -> Stage {
+        let s = self.slot();
+        if s.found.len() < self.puzzle.words.len() {
+            Stage::Find
+        } else if self.puzzle.secret.is_empty() || s.named {
+            Stage::Done
+        } else if s.spare.len() < self.free.len() {
+            Stage::Gather
+        } else {
+            Stage::Name
+        }
+    }
     fn solved(&self) -> bool {
-        self.slot().found.len() == self.puzzle.words.len()
+        self.stage() == Stage::Done
+    }
+    /// The best time for this edition (the smaller, tighter puzzles have their own).
+    fn best(&self) -> Option<f32> {
+        let k = self.save.level;
+        if self.puzzle.secret.is_empty() { self.save.best[k] } else { self.save.times[k] }
+    }
+    fn clues(&self) -> usize {
+        self.slot().clues.len() + self.slot().helps
+    }
+    fn hint(&self) -> &'static str {
+        secrets::SECRETS[self.slot().theme].iter().find(|s| s.0 == self.puzzle.secret).map_or("", |s| s.1)
+    }
+    fn pop(&self, now: f64) -> Option<Pop> {
+        if self.won.is_some_and(|t| now >= t) {
+            Some(Pop::Extra)
+        } else if let Some(t) = self.party {
+            (now < t + party::BURST).then_some(Pop::Name)
+        } else if self.press.is_some() {
+            Some(Pop::Press)
+        } else {
+            self.naming.is_some_and(|t| now >= t).then_some(Pop::Name)
+        }
     }
     /// Pick up this edition's game where it was left, or print a new one.
     fn open(&mut self, level: usize, fresh: bool, now: f64) {
         self.save.level = level;
-        let done = self.save.slots[level].as_ref().map_or(true, |s| s.found.len() >= LEVELS[level].words || s.theme >= DESKS.len());
+        let mut kept = self.save.slots[level].as_ref().and_then(|s| Puzzle::restore(&s.grid, &s.words, &s.secret));
+        let done = self.save.slots[level].as_ref().map_or(true, |s| {
+            // (a game from before there were missing words is played to its end, if it was begun)
+            s.named || s.theme >= DESKS.len() || kept.is_none() && (!s.grid.is_empty() || s.found.is_empty() || s.found.len() >= LEVELS[level].old.1)
+        });
         if fresh || done {
             self.save.issue += 1;
             let theme = arg("--theme").and_then(|t| t.parse().ok()).unwrap_or((self.save.issue as usize - 1) % DESKS.len());
             let seed = arg("--seed").and_then(|t| t.parse().ok()).unwrap_or((platform::unix_secs() * 1e6) as u64 ^ self.save.issue as u64);
             let pool = editions::word_pool(theme, &self.save.recent, seed);
-            self.save.slots[level] = Some(Slot { seed, theme, issue: self.save.issue, pool, ..Default::default() });
+            let secrets = editions::secret_pool(theme, &self.save.recent, seed);
+            let p = Puzzle::new(&strs(&pool), &strs(&secrets), level, seed);
+            self.save.slots[level] = Some(Slot {
+                seed,
+                theme,
+                issue: self.save.issue,
+                grid: p.grid.iter().map(|&c| c as char).collect(),
+                words: p.words.iter().map(|w| (w.text.clone(), w.a, w.b)).collect(),
+                secret: p.secret.clone(),
+                ..Default::default()
+            });
+            kept = Some(p);
         }
         let s = self.slot().clone();
         self.story = editions::write(s.theme, s.seed);
-        let pool: Vec<&str> = if s.pool.is_empty() { DESKS[s.theme].words[..26].to_vec() } else { s.pool.iter().map(|w| w.as_str()).collect() };
-        self.puzzle = Puzzle::new(&pool, level, s.seed);
+        self.puzzle = kept.unwrap_or_else(|| {
+            let pool = if s.pool.is_empty() { DESKS[s.theme].words[..26].to_vec() } else { strs(&s.pool) };
+            Puzzle::old(&pool, level, s.seed)
+        });
+        self.free = self.puzzle.spare();
         if fresh || done {
-            let used: Vec<String> = self.puzzle.words.iter().map(|w| w.text.clone()).collect();
+            let used: Vec<String> = self.puzzle.words.iter().map(|w| w.text.clone()).chain([self.puzzle.secret.clone()]).collect();
             self.save.recent.retain(|w| !used.contains(w));
             self.save.recent.extend(used);
-            let extra = self.save.recent.len().saturating_sub(600);
+            let extra = self.save.recent.len().saturating_sub(900);
             self.save.recent.drain(..extra);
         }
         let n = self.puzzle.words.len();
         self.slot_mut().found.retain(|&i| i < n);
         self.slot_mut().clues.retain(|&i| i < n);
+        let free = self.free.clone();
+        let sl = self.slot_mut();
+        sl.spare.retain(|i| free.contains(i));
+        sl.given = sl.given.min(free.len());
+        self.spare_at = vec![-9.0; self.slot().spare.len()];
         self.found_at = vec![-9.0; n];
+        self.listed = -9.0;
+        self.naming = (self.stage() == Stage::Name).then_some(now + 1.0);
+        self.tiles = vec![];
+        self.drag = None;
+        self.wrong = None;
+        self.party = None;
+        self.sweep = None;
         self.sel = None;
         self.anchored = false;
         self.miss = None;
@@ -183,13 +313,11 @@ impl Game {
                 self.found_at[i] = now;
                 play(&snd.scratch, on);
                 if self.solved() {
-                    let (lv, secs) = (self.save.level, self.slot().secs);
-                    self.save.solved[lv] += 1;
-                    self.record = self.save.best[lv].map_or(true, |b| secs < b);
-                    if self.record {
-                        self.save.best[lv] = Some(secs);
-                    }
+                    self.finish();
                     self.won = Some(now + 1.1);
+                } else if self.stage() == Stage::Gather {
+                    self.listed = now;
+                    play(&snd.bell, on);
                 }
                 self.save.store();
             }
@@ -200,7 +328,130 @@ impl Game {
             }
         }
     }
-    fn clue(&mut self) {
+    /// Into the record book.
+    fn finish(&mut self) {
+        let (lv, secs, old) = (self.save.level, self.slot().secs, self.best());
+        self.save.solved[lv] += 1;
+        self.record = old.map_or(true, |b| secs < b);
+        if self.record {
+            *if self.puzzle.secret.is_empty() { &mut self.save.best[lv] } else { &mut self.save.times[lv] } = Some(secs);
+        }
+    }
+    /// Pick up a letter nobody circled. False if it is part of a word.
+    fn gather(&mut self, c: Cell, now: f64, snd: &Sounds) -> bool {
+        let i = (c.1 * self.puzzle.size + c.0) as usize;
+        if !self.free.contains(&i) {
+            return false;
+        }
+        if !self.slot().spare.contains(&i) {
+            play(&snd.notes[self.slot().spare.len() % snd.notes.len()], !self.save.muted);
+            self.slot_mut().spare.push(i);
+            self.spare_at.push(now);
+            if self.stage() == Stage::Name {
+                self.naming = Some(now + 0.9);
+            }
+            self.save.store();
+        }
+        true
+    }
+
+    /// Lay the letters out, mixed, with any a clue has already placed.
+    fn deal(&mut self, from: Vec2) {
+        let word: Vec<char> = self.puzzle.secret.chars().collect();
+        let mut home: Vec<usize> = (0..word.len()).collect();
+        let mut rng = puzzle::Rng::new(self.slot().seed ^ 0x7115);
+        while home.iter().enumerate().filter(|(i, h)| word[*i] == word[**h]).count() * 2 > word.len() {
+            rng.shuffle(&mut home);
+        }
+        let given = self.slot().given;
+        self.tiles = word
+            .iter()
+            .zip(home)
+            .enumerate()
+            .map(|(i, (&ch, home))| Tile { ch, home, slot: (i < given).then_some(i), fixed: i < given, pos: from, size: 10.0 })
+            .collect();
+        self.wrong = None;
+        self.drag = None;
+    }
+    /// Move a letter to a box, changing places with any letter in it, or take it out.
+    fn put(&mut self, i: usize, slot: Option<usize>, now: f64, snd: &Sounds) {
+        let was = self.tiles[i].slot;
+        if let Some(j) = slot.and_then(|s| self.tiles.iter().position(|t| t.slot == Some(s))) {
+            if self.tiles[j].fixed {
+                return;
+            }
+            self.tiles[j].slot = was;
+        }
+        self.tiles[i].slot = slot;
+        let on = !self.save.muted;
+        play(&snd.tick, on);
+        let mut said = vec![' '; self.tiles.len()];
+        for t in &self.tiles {
+            if let Some(s) = t.slot {
+                said[s] = t.ch;
+            }
+        }
+        if said.contains(&' ') {
+            self.wrong = None;
+        } else if said.iter().collect::<String>() == self.puzzle.secret {
+            self.slot_mut().named = true;
+            self.wrong = None;
+            self.finish();
+            self.party = Some(now);
+            self.won = Some(now + party::EXTRA);
+            self.save.store();
+        } else if self.tiles[i].slot != was {
+            self.wrong = Some(now);
+            play(&snd.thud, on);
+        }
+    }
+    /// The first clue is a riddle; each one after it puts the next letter in its place.
+    fn help(&mut self, now: f64, snd: &Sounds) {
+        self.slot_mut().helps += 1;
+        if !self.slot().hinted {
+            self.slot_mut().hinted = true;
+        } else {
+            let k = self.slot().given;
+            let want = self.puzzle.secret.as_bytes()[k] as char;
+            let fits = |t: &Tile| t.ch == want && !t.fixed;
+            let i = self.tiles.iter().position(|t| fits(t) && t.slot == Some(k)).or_else(|| self.tiles.iter().position(|t| fits(t) && t.slot.is_none())).or_else(|| self.tiles.iter().position(fits));
+            if let Some(i) = i {
+                self.slot_mut().given = k + 1;
+                self.put(i, Some(k), now, snd);
+                self.tiles[i].fixed = true;
+            }
+        }
+        self.save.store();
+    }
+    fn mix(&mut self) {
+        if self.tiles.iter().all(|t| t.slot.is_some()) {
+            self.tiles.iter_mut().filter(|t| !t.fixed).for_each(|t| t.slot = None);
+        }
+        self.wrong = None;
+        let before: Vec<usize> = self.tiles.iter().map(|t| t.home).collect();
+        let mut home = before.clone();
+        while home == before {
+            for i in (1..home.len()).rev() {
+                home.swap(i, rand::gen_range(0, i as i32 + 1) as usize);
+            }
+        }
+        self.tiles.iter_mut().zip(home).for_each(|(t, h)| t.home = h);
+    }
+
+    fn clue(&mut self, now: f64, snd: &Sounds) {
+        match self.stage() {
+            Stage::Gather => {
+                let i = *self.free.iter().find(|i| !self.slot().spare.contains(i)).unwrap() as i32;
+                self.slot_mut().helps += 1;
+                self.gather((i % self.puzzle.size, i / self.puzzle.size), now, snd);
+                return;
+            }
+            Stage::Name => {
+                self.naming = Some(now);
+                return;
+            }
+            _ => {}
+        }
         let next = (0..self.puzzle.words.len()).find(|i| !self.slot().found.contains(i) && !self.slot().clues.contains(i));
         if let Some(i) = next {
             self.slot_mut().clues.push(i);
@@ -225,6 +476,10 @@ fn label(g: &Game, b: Btn, now: f64, broad: bool) -> String {
             _ => "Check again",
         }
         .into(),
+        Btn::Solve => "Rearrange the letters".into(),
+        Btn::Hint if !g.slot().hinted => "Give me a hint".into(),
+        Btn::Hint => "Place a letter".into(),
+        Btn::Mix => "Mix them up".into(),
         Btn::Next => "Next edition".into(),
         Btn::Back => "Back to the page".into(),
     }
@@ -346,9 +601,14 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
     p.tr(&clock(g.slot().secs), t.right(), base, hs, F::Head, INK);
     let tx = t.x + p.w(&title, hs, F::Head) + 14.0 * u;
     let room = t.right() - p.w("00:00", hs, F::Head) - 14.0 * u - tx;
-    let bs = p.fit(lv.blurb, room, 15.5 * u, F::Ital);
+    let blurb = match g.stage() {
+        Stage::Find => format!("{} words, {}", number(g.puzzle.words.len()), lv.blurb),
+        Stage::Done => "All solved".into(),
+        _ => "One word is still missing".into(),
+    };
+    let bs = p.fit(&blurb, room, 15.5 * u, F::Ital);
     if bs > 10.0 {
-        p.t(lv.blurb, tx, base, bs, F::Ital, INK);
+        p.t(&blurb, tx, base, bs, F::Ital, INK);
     }
     let gr = l.grid;
     frame(gr, 1.8 * u);
@@ -376,9 +636,13 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
         }
     }
 
+    let missing = g.stage() != Stage::Find && !g.puzzle.secret.is_empty();
+    if missing {
+        draw_missing(p, g, l);
+    }
     // the list
     let left = g.puzzle.words.len() - g.slot().found.len();
-    if l.broad {
+    if l.broad && !missing {
         let w = l.words;
         p.t("Wanted", w.x, w.y + 25.0 * u, 32.0 * u, F::Head, INK);
         let s = match left {
@@ -391,17 +655,19 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
         rule(w.x, w.y + 61.5 * u, w.right(), w.y + 61.5 * u, 0.7 * u);
     }
     let places = word_places(p, l, &g.puzzle.words);
-    for (w, &(x, y, size, _)) in g.puzzle.words.iter().zip(&places) {
-        p.t(&w.text, x, y, size, F::Reg, INK);
+    if !missing {
+        for (w, &(x, y, size, _)) in g.puzzle.words.iter().zip(&places) {
+            p.t(&w.text, x, y, size, F::Reg, INK);
+        }
     }
     if l.broad {
         // records, if the list leaves room for them
-        let end = places.iter().map(|w| w.1).fold(0.0, f32::max);
+        let end = if missing { missing_places(l, g.free.len(), true).1.bottom() } else { places.iter().map(|w| w.1).fold(0.0, f32::max) };
         if l.words.bottom() - end > 54.0 * u {
             let y = l.words.bottom() - 8.0 * u;
             rule(l.words.x, y - 24.0 * u, l.words.right(), y - 24.0 * u, 0.8 * u);
             let k = g.save.level;
-            p.t(&format!("Best time {}", g.save.best[k].map_or("not yet set".into(), clock)), l.words.x, y - 3.0 * u, 15.5 * u, F::Ital, INK);
+            p.t(&format!("Best time {}", g.best().map_or("not yet set".into(), clock)), l.words.x, y - 3.0 * u, 15.5 * u, F::Ital, INK);
             p.tr(&format!("Solved {}", g.save.solved[k]), l.words.right(), y - 3.0 * u, 15.5 * u, F::Ital, INK);
         }
     }
@@ -410,11 +676,126 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
     }
 }
 
+/// The list is done, so its place goes to the one word that wasn't on it.
+fn draw_missing(p: &Pen, g: &Game, l: &Lay) {
+    let (u, r, st, n) = (l.u, l.words, g.stage(), g.free.len());
+    let text = match st {
+        Stage::Gather if l.broad => format!("Every word on the list is found, but one was left off it. Its {} letters are the ones nobody circled. Tap each of them.", number(n).to_lowercase()),
+        Stage::Gather => format!("Tap the {} letters nobody circled.", number(n).to_lowercase()),
+        Stage::Name => "You have all its letters. Now put them in order.".into(),
+        _ => g.hint().to_string(),
+    };
+    let (boxes, button_at) = missing_places(l, n, st != Stage::Name);
+    if l.broad {
+        p.t("Still Missing", r.x, r.y + 25.0 * u, p.fit("Still Missing", r.w, 32.0 * u, F::Head), F::Head, INK);
+        let left = n - g.slot().spare.len();
+        let s = match (st, left) {
+            (Stage::Gather, 1) => "One letter to pick up".to_string(),
+            (Stage::Gather, k) => format!("{} letters to pick up", number(k)),
+            (Stage::Name, _) => "One word, in pieces".into(),
+            _ => "Found, and well done".into(),
+        };
+        p.t(&s, r.x, r.y + 48.0 * u, p.fit(&s, r.w, 16.0 * u, F::Ital), F::Ital, INK);
+        rule(r.x, r.y + 58.0 * u, r.right(), r.y + 58.0 * u, 1.8 * u);
+        rule(r.x, r.y + 61.5 * u, r.right(), r.y + 61.5 * u, 0.7 * u);
+        let mut size = 17.0 * u;
+        while p.wrap(&text, r.w, size, F::Reg).len() as f32 * size * 1.25 > 84.0 * u {
+            size *= 0.96;
+        }
+        for (i, s) in p.wrap(&text, r.w, size, F::Reg).iter().enumerate() {
+            p.t(s, r.x, r.y + 84.0 * u + i as f32 * size * 1.25, size, F::Reg, INK);
+        }
+    } else {
+        let mid = r.x + r.w / 2.0;
+        p.tc("The Missing Word", mid, r.y + 18.0 * u, 21.0 * u, F::Head, INK);
+        if st != Stage::Name {
+            let mut size = 15.0 * u;
+            while p.wrap(&text, r.w, size, F::Ital).len() > 2 {
+                size *= 0.96;
+            }
+            for (i, s) in p.wrap(&text, r.w, size, F::Ital).iter().enumerate() {
+                p.tc(s, mid, r.y + (36.0 + 17.0 * i as f32) * u, size, F::Ital, INK);
+            }
+        }
+    }
+    let spare: Vec<u8> = if st == Stage::Done { g.puzzle.secret.bytes().collect() } else { g.slot().spare.iter().map(|&i| g.puzzle.grid[i]).collect() };
+    for (i, b) in boxes.iter().enumerate() {
+        frame(*b, 0.9 * u);
+        if let Some(&c) = spare.get(i) {
+            p.tc(&(c as char).to_string(), b.x + b.w / 2.0, b.y + b.h / 2.0 + b.w * 0.27, b.w * 0.76, F::Bold, INK);
+        }
+    }
+    if st == Stage::Name {
+        button(p, button_at, &label(g, Btn::Solve, 0.0, true), u, true, g.hover == Some(Btn::Solve));
+    }
+}
+
+/// The sheet for the missing word: the boxes and the words round them. The letters
+/// themselves lie on top of it.
+fn draw_name(sh: &mut Sheet, p: &Pen, g: &Game, u: f32) {
+    sh.on(&sh.marks);
+    sh.on(&sh.ink);
+    let (w, mid) = (sh.w, sh.w / 2.0);
+    let (m, cw) = (24.0 * u, w - 48.0 * u);
+    let n = g.free.len();
+    let l = name_lay(w, sh.h, u, n);
+    if l.mast {
+        p.tc(NAME, mid, 42.0 * u, p.fit(NAME, cw, 30.0 * u, F::Black), F::Black, INK);
+        rule(m, 56.0 * u, w - m, 56.0 * u, 2.4 * u);
+        rule(m, 60.0 * u, w - m, 60.0 * u, 0.8 * u);
+    }
+    p.tc("The Missing Word", mid, l.title.0, p.fit("The Missing Word", cw, l.title.1, F::Head), F::Head, INK);
+    let sub = format!("{} letters, to do with {}", number(n), secrets::TOPICS[g.slot().theme]);
+    p.tc(&sub, mid, l.sub, p.fit(&sub, cw, 18.0 * u, F::Ital), F::Ital, INK);
+    let (text, f) = if g.solved() {
+        ("That's it!".to_string(), F::Bold)
+    } else if g.wrong.is_some() {
+        ("Not quite. Try them in another order.".to_string(), F::Bold)
+    } else if g.slot().hinted {
+        (format!("Nana's hint: {}", g.hint()), F::Reg)
+    } else {
+        ("Tap a letter to put it in the next box, or drag it to the one you want.".to_string(), F::Reg)
+    };
+    let mut size = 18.0 * u;
+    while p.wrap(&text, cw, size, f).len() as f32 * size * 1.25 > l.text.h {
+        size *= 0.96;
+    }
+    let lines = p.wrap(&text, cw, size, f);
+    let top = l.text.y + (l.text.h - lines.len() as f32 * size * 1.25) / 2.0;
+    for (i, s) in lines.iter().enumerate() {
+        p.tc(s, mid, top + size * (0.92 + 1.25 * i as f32), size, f, INK);
+    }
+    for b in &l.slots {
+        draw_rectangle(b.x, b.y, b.w, b.h, Color::new(0.86, 0.84, 0.80, 1.0));
+        frame(*b, 0.9 * u);
+    }
+    let (a, b) = (l.slots[0], l.slots[n - 1]);
+    rule(a.x, a.bottom() + 7.0 * u, b.right(), a.bottom() + 7.0 * u, 1.6 * u);
+    if !g.solved() {
+        for (b, r) in l.buttons {
+            button(p, r, &label(g, b, 0.0, true), u, false, g.hover == Some(b));
+        }
+    }
+}
+
 fn draw_marks(sh: &Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
     sh.on(&sh.marks);
     let n = g.puzzle.size;
     let s = l.grid.w / n as f32;
     let at = |c| cell_mid(l, n, c);
+    if g.stage() != Stage::Find && !g.puzzle.secret.is_empty() {
+        // a red wash over every word, so what is left stands out
+        let k = ((now - g.listed - 0.4) / 0.6).clamp(0.0, 1.0) as f32;
+        for w in &g.puzzle.words {
+            capsule(at(w.a), at(w.b), s * 0.42, Color::new(1.0, 1.0 - 0.11 * k, 1.0 - 0.15 * k, 1.0));
+        }
+        for (j, &i) in g.slot().spare.iter().enumerate() {
+            let c = at((i as i32 % n, i as i32 / n));
+            let k = ((now - g.spare_at[j]) / 0.3).clamp(0.0, 1.0) as f32;
+            draw_poly(c.x, c.y, 40, s * 0.40 * k, 0.0, Color::new(0.80, 0.89, 1.0, 1.0));
+            circle_word(c - vec2(0.2, 0.0), c + vec2(0.2, 0.0), s * 0.40, (s * 0.075).clamp(1.8, 4.2), j as f32 * 2.3 + 40.0, k, WAX_BLUE);
+        }
+    }
     if let Some((a, b, t)) = g.miss {
         let k = 1.0 - ((now - t) / 0.35).clamp(0.0, 1.0) as f32;
         capsule(at(a), at(b), s * 0.40, Color::new(1.0, 1.0 - 0.2 * k, 1.0 - 0.26 * k, 1.0));
@@ -437,10 +818,19 @@ fn draw_marks(sh: &Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
         let k = ((now - g.found_at[i]) / LOOP_T).clamp(0.0, 1.0) as f32;
         let k = k * k * (3.0 - 2.0 * k);
         let q = &g.puzzle.words[i];
-        circle_word(at(q.a), at(q.b), s * 0.415, w, i as f32 * 3.7 + 1.0, k);
+        circle_word(at(q.a), at(q.b), s * 0.415, w, i as f32 * 3.7 + 1.0, k, pen::RED);
+        if g.stage() != Stage::Find && !g.puzzle.secret.is_empty() {
+            continue;
+        }
         let (x, y, size, ww) = places[i];
         cross_out(x, x + ww, y - size * 0.30, 2.3 * l.u, i as f32 * 1.9, k);
     }
+}
+
+/// How much of the special edition's width the words get: on a sideways phone the
+/// picture goes beside them, not below.
+fn extra_split(w: f32, h: f32, u: f32) -> f32 {
+    if h < 400.0 * u { (w * 0.60).round() } else { w }
 }
 
 /// The special edition that spins in when the last word is found.
@@ -453,34 +843,58 @@ fn extra_buttons(w: f32, h: f32, u: f32, main: Btn) -> [(Btn, Rect); 2] {
 fn draw_extra(sh: &mut Sheet, p: &Pen, g: &Game, u: f32) {
     sh.on(&sh.marks);
     sh.on(&sh.ink);
-    let (w, h) = (sh.w, sh.h);
+    let h = sh.h;
+    let w = extra_split(sh.w, h, u);
+    let beside = w < sh.w;
     let (m, mid, cw) = (24.0 * u, w / 2.0, w - 48.0 * u);
-    p.tc(NAME, mid, 44.0 * u, 30.0 * u, F::Black, INK);
+    p.tc(NAME, mid, 44.0 * u, p.fit(NAME, cw, 30.0 * u, F::Black), F::Black, INK);
     rule(m, 56.0 * u, w - m, 56.0 * u, 2.4 * u);
     rule(m, 60.0 * u, w - m, 60.0 * u, 0.8 * u);
-    let s = p.fit("Extra! Extra!", cw, 90.0 * u, F::Head);
-    p.tc("Extra! Extra!", mid, 66.0 * u + s * 0.86, s, F::Head, INK);
-    let mut y = 66.0 * u + s * 1.12;
-    rule(m, y, w - m, y, 0.8 * u);
     let n = g.puzzle.words.len();
-    let head = format!("Reader Finds All {} Words", number(n));
-    let hs = p.fit(&head, cw, 34.0 * u, F::Head);
-    p.tc(&head, mid, y + 34.0 * u, hs, F::Head, INK);
-    let clues = match g.slot().clues.len() {
+    let word = &g.puzzle.secret;
+    let clues = match g.clues() {
         0 => "without a single clue".to_string(),
         1 => "with one clue".to_string(),
         n => format!("with {} clues", number(n).to_lowercase()),
     };
     let line = format!("{} edition solved in {}, {clues}", LEVELS[g.save.level].name, clock(g.slot().secs));
+    let rec = if g.record { "A new record for these pages".to_string() } else { format!("Best time remains {}", clock(g.best().unwrap_or(0.0))) };
+    let mut y;
+    if word.is_empty() {
+        let s = p.fit("Extra! Extra!", cw, 90.0 * u, F::Head);
+        p.tc("Extra! Extra!", mid, 66.0 * u + s * 0.86, s, F::Head, INK);
+        y = 66.0 * u + s * 1.12;
+        rule(m, y, w - m, y, 0.8 * u);
+        let head = format!("Reader Finds All {} Words", number(n));
+        p.tc(&head, mid, y + 34.0 * u, p.fit(&head, cw, 34.0 * u, F::Head), F::Head, INK);
+    } else {
+        p.tc("Extra! Extra! The missing word is found", mid, 86.0 * u, p.fit("Extra! Extra! The missing word is found", cw, 22.0 * u, F::Ital), F::Ital, INK);
+        let s = p.fit(word, cw, if beside { 74.0 } else { 96.0 } * u, F::Head);
+        p.tc(word, mid, 94.0 * u + s * 0.84, s, F::Head, INK);
+        y = 94.0 * u + s * 1.02;
+        p.tc(g.hint(), mid, y + 14.0 * u, p.fit(g.hint(), cw, 19.0 * u, F::Ital), F::Ital, INK);
+        y += 27.0 * u;
+        rule(m, y, w - m, y, 0.8 * u);
+        let head = format!("Reader Finds All {} Words, and One More", number(n));
+        p.tc(&head, mid, y + 34.0 * u, p.fit(&head, cw, 30.0 * u, F::Head), F::Head, INK);
+    }
     p.tc(&line, mid, y + 60.0 * u, p.fit(&line, cw, 18.0 * u, F::Ital), F::Ital, INK);
-    let rec = if g.record { "A new record for these pages".to_string() } else { format!("Best time remains {}", clock(g.save.best[g.save.level].unwrap_or(0.0))) };
     p.tc(&rec, mid, y + 83.0 * u, 17.0 * u, F::Bold, INK);
     y += 98.0 * u;
     let bs = extra_buttons(w, h, u, Btn::Next);
-    let pic = Rect::new(m, y, cw, bs[0].1.y - 16.0 * u - y);
+    let pic = if beside { Rect::new(w, m, sh.w - w - m, h - 2.0 * m) } else { Rect::new(m, y, cw, bs[0].1.y - 16.0 * u - y) };
     if pic.h > 40.0 {
         sh.picture(g.plate(), pic, 3.6 * u.max(0.8));
         frame(pic, 1.1 * u);
+        if !word.is_empty() {
+            // a place for the stamp, then the stamp
+            let r = (pic.h * 0.36).min(pic.w * 0.22).min(92.0 * u);
+            let at = vec2(pic.right() - r * 1.02, pic.bottom() - r * 1.02);
+            draw_poly(at.x, at.y, 60, r * 1.10, 0.0, WHITE);
+            sh.on(&sh.marks);
+            party::stamp(p, at, r, pen::RED);
+            sh.over(&sh.ink);
+        }
     }
     for (b, r) in bs {
         button(p, r, &label(g, b, 0.0, true), u, b == Btn::Next, g.hover == Some(b));
@@ -592,6 +1006,27 @@ fn slip(p: &Pen, word: &str, at: Vec2, sw: f32) {
 /// Test aid (`--bot`): plays through the real mouse code, by drag and by click in turn.
 fn bot(g: &Game, l: &Lay, o: Vec2, t: f64, step: &mut (u32, f64)) -> Input {
     let mut i = Input::default();
+    // the letters: a click for each
+    let target = match g.stage() {
+        Stage::Gather if t - g.listed > 1.0 => g.free.iter().find(|i| !g.slot().spare.contains(i)).map(|&i| cell_mid(l, g.puzzle.size, (i as i32 % g.puzzle.size, i as i32 / g.puzzle.size)) + o),
+        Stage::Name if g.naming.is_some_and(|n| t > n + 1.0) => {
+            let k = (0..g.tiles.len()).find(|k| !g.tiles.iter().any(|t| t.slot == Some(*k)));
+            k.and_then(|k| g.tiles.iter().find(|t| t.slot.is_none() && t.ch == g.puzzle.secret.as_bytes()[k] as char)).map(|t| t.pos)
+        }
+        _ => None,
+    };
+    if g.stage() != Stage::Find {
+        let Some(pos) = target else { return i };
+        i.pos = pos;
+        if t - step.1 > 0.12 {
+            step.1 = t;
+            step.0 += 1;
+            i.pressed = step.0 % 2 == 1;
+            i.released = !i.pressed;
+        }
+        i.down = step.0 % 2 == 1;
+        return i;
+    }
     let next = (0..g.puzzle.words.len()).find(|k| !g.slot().found.contains(k));
     let Some(k) = next else { return i };
     let w = &g.puzzle.words[k];
@@ -659,6 +1094,7 @@ async fn run() {
     let mut pen = Pen::new();
     let snd = Sounds::load().await;
     let pencil = pencil_sprite();
+    let blocks = [party::block_sprite(false), party::block_sprite(true)];
     let shot = arg("--shot").map(|f| (f, arg("--at").and_then(|s| s.parse().ok()).unwrap_or(2.0f64)));
     let botting = arg("--bot").is_some();
     let mut step = (0u32, 0.0f64);
@@ -679,7 +1115,7 @@ async fn run() {
                 }
             }
             sh.on(&sh.marks);
-            circle_word(vec2(511.0, 512.0), vec2(513.0, 512.0), 350.0, 44.0, 3.0, 1.0);
+            circle_word(vec2(511.0, 512.0), vec2(513.0, 512.0), 350.0, 44.0, 3.0, 1.0, pen::RED);
             sh.stale = true;
             print(&mut sh, &shaders);
             next_frame().await;
@@ -693,7 +1129,7 @@ async fn run() {
     let mut g = Game {
         story: editions::write(0, 0),
         save,
-        puzzle: Puzzle { size: 1, grid: vec![65], words: vec![] },
+        puzzle: Puzzle { size: 1, grid: vec![65], words: vec![], secret: String::new() },
         found_at: vec![],
         sel: None,
         to: (0, 0),
@@ -701,6 +1137,16 @@ async fn run() {
         miss: None,
         won: None,
         press: None,
+        naming: None,
+        free: vec![],
+        spare_at: vec![],
+        listed: -9.0,
+        tiles: vec![],
+        drag: None,
+        wrong: None,
+        party: None,
+        party_over: -9.0,
+        sweep: None,
         record: false,
         confirm: -9.0,
         slide: 0.0,
@@ -715,6 +1161,16 @@ async fn run() {
     if let Some(n) = arg("--found").and_then(|n| n.parse::<usize>().ok()) {
         let n = n.min(g.puzzle.words.len());
         g.slot_mut().found = (0..n).collect();
+        g.naming = None;
+        g.slot_mut().spare.clear();
+        g.spare_at.clear();
+        if let Some(k) = arg("--gathered").and_then(|n| n.parse::<usize>().ok()) {
+            g.slot_mut().spare = g.free.iter().copied().take(k).collect();
+            g.spare_at = vec![-9.0; k.min(g.free.len())];
+        }
+        if g.stage() == Stage::Name && arg("--closed").is_none() {
+            g.naming = Some(start + 0.6);
+        }
         if g.solved() {
             g.won = Some(start + 0.2);
             g.record = true;
@@ -727,13 +1183,16 @@ async fn run() {
         }
     }
     if arg("--clue").is_some() {
-        g.clue();
+        g.clue(start, &snd);
     }
 
     let mut front: Option<Sheet> = None;
     let mut under: Option<Sheet> = None;
     let mut extra: Option<Sheet> = None;
     let mut landed = false;
+    let mut lying: Option<Pop> = None;
+    // how many of the party's notes and bangs have been heard
+    let (mut rung, mut banged, mut blown) = (0usize, 0usize, false);
     let mut wood: Option<RenderTarget> = None;
     let mut finger = platform::HANDHELD;
 
@@ -794,28 +1253,65 @@ async fn run() {
         let settled = now - g.slide > 0.55;
         let mut act: Option<Btn> = None;
 
-        // "Extra!" is up: only its own two buttons work
-        // (so does Stop Press)
-        let won = g.won.is_some_and(|t| now >= t);
-        let press = g.press.is_some() && !won;
-        let up = won || press;
+        // a sheet on top of the page: only its own buttons work
+        let typed: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
+        let pop = g.pop(now);
+        let up = pop.is_some() || g.party.is_some();
+        let (won, press, name) = (pop == Some(Pop::Extra), pop == Some(Pop::Press), pop == Some(Pop::Name));
+        if pop != lying {
+            lying = pop;
+            extra = None;
+            landed = false;
+        }
         let narrow = sw < 560.0 && sw < sh;
-        let (bw, bh) = if press && narrow { (390.0, 480.0) } else if press { (540.0, 400.0) } else { (560.0, 690.0) };
-        let eu = (sw / if press { bw + 24.0 } else { 620.0 }).min(sh / if press { bh + 24.0 } else { 760.0 }).min(1.5);
-        let (ew, eh) = ((bw * eu).round(), (bh * eu).round());
-        let eo = vec2(((sw - ew) / 2.0).round(), ((sh - eh) / 2.0).round());
-        let hover = if up {
-            let ready = if press { g.press.is_some_and(|t| now > t + 0.25) } else { g.won.is_some_and(|t| now > t + 1.0) };
-            if press { press_buttons(ew, eh, eu) } else { extra_buttons(ew, eh, eu, Btn::Next) }.into_iter().find(|b| ready && b.1.contains(i.pos - eo)).map(|b| b.0)
-        } else if g.sel.is_none() && settled {
-            l.buttons.iter().find(|b| b.1.contains(i.pos - o)).map(|b| b.0)
+        let (ew, eh, eu) = if name {
+            name_size(sw, sh)
         } else {
-            None
+            let (bw, bh) = match (press, narrow) {
+                (true, true) => (390.0, 480.0),
+                (true, false) => (540.0, 400.0),
+                (false, true) => (400.0, 650.0),
+                _ if sh < 520.0 => (800.0, 372.0),
+                _ => (560.0, 690.0),
+            };
+            let eu = (sw / (bw + 24.0)).min(sh / (bh + if bh > 680.0 { 70.0 } else { 20.0 })).min(1.5);
+            ((bw * eu).round(), (bh * eu).round(), eu)
+        };
+        let eo = vec2(((sw - ew) / 2.0).round(), ((sh - eh) / 2.0).round());
+        let nl = name.then(|| name_lay(ew, eh, eu, g.free.len()));
+        let over = |v: &[(Btn, Rect)]| v.iter().find(|b| b.1.contains(i.pos - eo)).map(|b| b.0);
+        let hover = match pop {
+            Some(Pop::Press) if g.press.is_some_and(|t| now > t + 0.25) => over(&press_buttons(ew, eh, eu)),
+            Some(Pop::Extra) if g.won.is_some_and(|t| now > t + 1.0) => over(&extra_buttons(extra_split(ew, eh, eu), eh, eu, Btn::Next)),
+            Some(Pop::Name) if g.party.is_none() && g.drag.is_none() && g.naming.is_some_and(|t| now > t + 0.25) => over(&nl.as_ref().unwrap().buttons),
+            None if !up && g.sel.is_none() && settled => {
+                let solve = (g.stage() == Stage::Name).then(|| (Btn::Solve, missing_places(&l, g.free.len(), false).1));
+                l.buttons.iter().chain(&solve).find(|b| b.1.contains(i.pos - o)).map(|b| b.0)
+            }
+            _ => None,
         };
         g.hover = hover;
         if i.pressed && hover.is_some() {
             act = hover;
-        } else if !up && settled && g.won.is_none() && !g.solved() {
+        } else if !up && settled && g.stage() == Stage::Gather {
+            // tap the letters that are left, or sweep over several
+            let n = g.puzzle.size;
+            let q = (i.pos - o - vec2(l.grid.x, l.grid.y)) / (l.grid.w / n as f32);
+            let c = (q.x.floor() as i32, q.y.floor() as i32);
+            let inside = c.0 >= 0 && c.1 >= 0 && c.0 < n && c.1 < n;
+            if i.pressed && inside {
+                if !g.gather(c, now, &snd) {
+                    g.miss = Some((c, c, now));
+                    play(&snd.thud, on);
+                }
+                g.sweep = Some(c);
+            } else if i.down && inside && g.sweep.is_some_and(|s| s != c) {
+                g.gather(c, now, &snd);
+                g.sweep = Some(c);
+            } else if !i.down {
+                g.sweep = None;
+            }
+        } else if !up && settled && g.won.is_none() && g.stage() == Stage::Find {
             let n = g.puzzle.size;
             let s = l.grid.w / n as f32;
             let q = i.pos - o - vec2(l.grid.x, l.grid.y);
@@ -849,6 +1345,72 @@ async fn run() {
                 }
             }
         }
+        // the letters of the missing word
+        if let Some(nl) = &nl {
+            if g.tiles.is_empty() {
+                g.deal(eo + vec2(ew, eh) / 2.0);
+            }
+            let mid = |r: Rect| eo + vec2(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            let free = g.party.is_none();
+            if free && i.pressed && act.is_none() {
+                let hit = g.tiles.iter().position(|t| !t.fixed && (i.pos - t.pos).abs().cmple(vec2(t.size * 0.56, t.size * 0.64)).all());
+                g.drag = hit.map(|k| (k, g.tiles[k].pos - i.pos, i.pos, false));
+            }
+            if let (Some((k, hold, from, moved)), true) = (g.drag, free) {
+                let moved = moved || i.pos.distance(from) > 9.0;
+                g.drag = Some((k, hold, from, moved));
+                if i.released || !i.down {
+                    g.drag = None;
+                    if moved {
+                        // into the nearest box, or back among the loose ones
+                        let at = i.pos + hold;
+                        let near = (0..nl.slots.len()).min_by(|a, b| mid(nl.slots[*a]).distance(at).total_cmp(&mid(nl.slots[*b]).distance(at))).unwrap();
+                        let d = (at - mid(nl.slots[near])).abs();
+                        let r = nl.slots[near];
+                        g.put(k, (d.x < r.w && d.y < r.h * 0.85).then_some(near), now, &snd);
+                    } else if g.tiles[k].slot.is_some() {
+                        g.put(k, None, now, &snd);
+                    } else {
+                        let gap = (0..nl.slots.len()).find(|s| !g.tiles.iter().any(|t| t.slot == Some(*s)));
+                        g.put(k, gap, now, &snd);
+                    }
+                }
+            }
+            if free {
+                for c in typed.iter().filter_map(|c| c.is_ascii_alphabetic().then(|| c.to_ascii_uppercase())) {
+                    let gap = (0..nl.slots.len()).find(|s| !g.tiles.iter().any(|t| t.slot == Some(*s)));
+                    let tile = g.tiles.iter().position(|t| t.slot.is_none() && t.ch == c);
+                    if let (Some(gap), Some(k), true) = (gap, tile, g.party.is_none()) {
+                        g.put(k, Some(gap), now, &snd);
+                    }
+                }
+                if is_key_pressed(KeyCode::Backspace) {
+                    let last = (0..g.tiles.len()).filter(|&k| !g.tiles[k].fixed && g.tiles[k].slot.is_some()).max_by_key(|&k| g.tiles[k].slot);
+                    if let Some(k) = last {
+                        g.put(k, None, now, &snd);
+                    }
+                }
+                if is_key_pressed(KeyCode::Escape) {
+                    act = Some(Btn::Back);
+                }
+            }
+            let (held, ease) = (g.drag, 1.0 - (-dt * 15.0).exp());
+            for (k, t) in g.tiles.iter_mut().enumerate() {
+                let r = t.slot.map_or(nl.bank[t.home], |s| nl.slots[s]);
+                match held {
+                    Some((j, hold, _, true)) if j == k => t.pos = i.pos + hold,
+                    _ => t.pos = t.pos.lerp(mid(r), ease),
+                }
+                let size = r.w * if t.slot.is_some() { 0.94 } else { 1.0 };
+                t.size += (size - t.size) * ease;
+            }
+        }
+        // the party can be cut short
+        if let (Some(t), Some(w)) = (g.party, g.won) {
+            if now > t + party::BURST + 1.2 && now < w && (i.pressed || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Space)) {
+                g.won = Some(now);
+            }
+        }
         if press && now > g.press.unwrap() + 0.25 {
             if is_key_pressed(KeyCode::Enter) {
                 act = Some(Btn::Check);
@@ -878,9 +1440,12 @@ async fn run() {
                 Btn::Level(_) => {}
                 Btn::Clue => {
                     if !g.solved() {
-                        g.clue()
+                        g.clue(now, &snd)
                     }
                 }
+                Btn::Solve => g.naming = Some(now),
+                Btn::Hint => g.help(now, &snd),
+                Btn::Mix => g.mix(),
                 Btn::Sound => {
                     g.save.muted = !g.save.muted;
                     g.save.store();
@@ -901,7 +1466,17 @@ async fn run() {
                     _ => update::check(),
                 },
                 Btn::Back if press => g.press = None,
+                Btn::Back if name => {
+                    g.naming = None;
+                    g.tiles.clear();
+                }
                 Btn::Back => g.won = None,
+            }
+            if b == Btn::Next || b == Btn::Back {
+                if g.party.take().is_some() {
+                    g.party_over = now;
+                }
+                g.naming = None;
             }
             if let Some((k, fresh)) = turn {
                 // the new sheet slides in over the old one
@@ -926,7 +1501,7 @@ async fn run() {
         // print: only what has changed since the last frame
         let f = front.as_mut().unwrap();
         f.seed = (g.slot().issue % 17) as f32 + 1.0;
-        let key = format!("{} {} {} {:?} {} {} {}", g.slot().seed, g.save.level, g.slot().found.len(), g.hover, g.slot().secs as u32, now < g.confirm, g.save.muted);
+        let key = format!("{} {} {} {} {:?} {:?} {} {} {}", g.slot().seed, g.save.level, g.slot().found.len(), g.slot().spare.len(), g.stage(), g.hover, g.slot().secs as u32, now < g.confirm, g.save.muted);
         if f.ink_key != key || f.again {
             f.again = f.ink_key != key;
             let first = f.ink_key.is_empty();
@@ -937,39 +1512,42 @@ async fn run() {
                 g.slide = get_time(); // cutting the engraving took a moment: slide from here
             }
         }
-        let moving = g.found_at.iter().any(|t| now - t < LOOP_T + 0.1) || g.miss.is_some_and(|m| now - m.2 < 0.45);
-        let key = format!("{} {:?} {:?} {:?} {:?} {}", g.slot().seed, g.sel, g.to, g.slot().found, g.slot().clues, if moving { now } else { 0.0 });
+        let moving = g.found_at.iter().any(|t| now - t < LOOP_T + 0.1) || g.miss.is_some_and(|m| now - m.2 < 0.45) || now - g.listed < 1.2 || g.spare_at.iter().any(|t| now - t < 0.4);
+        let key = format!("{} {:?} {:?} {:?} {:?} {:?} {}", g.slot().seed, g.slot().spare, g.sel, g.to, g.slot().found, g.slot().clues, if moving { now } else { 0.0 });
         if f.marks_key != key {
             draw_marks(f, &pen, &g, &l, now);
             f.marks_key = key;
             f.stale = true;
         }
         print(f, &shaders);
-        if up {
+        if pop.is_some() {
             if extra.as_ref().map_or(true, |x| (x.w, x.h, x.px) != (ew, eh, px)) {
                 extra = Some(Sheet::new(ew, eh, px, screen));
             }
             let x = extra.as_mut().unwrap();
-            let key = if press { format!("{:?} {:?} {}", g.hover, update::state(), update::saved()) } else { format!("{:?}", g.hover) };
+            let key = match pop {
+                Some(Pop::Press) => format!("{:?} {:?} {}", g.hover, update::state(), update::saved()),
+                Some(Pop::Name) => format!("{:?} {} {} {}", g.hover, g.slot().hinted, g.wrong.is_some(), g.solved()),
+                _ => format!("{:?}", g.hover),
+            };
             if x.ink_key != key || x.again {
                 x.again = x.ink_key != key;
                 let first = x.ink_key.is_empty();
                 if press {
                     draw_press(x, &pen, &g, eu);
+                } else if name {
+                    draw_name(x, &pen, &g, eu);
                 } else {
                     draw_extra(x, &pen, &g, eu);
                 }
                 x.ink_key = key;
                 x.seed = 9.0;
                 x.stale = true;
-                if first && !landed {
-                    *if press { &mut g.press } else { &mut g.won } = Some(get_time());
+                if first && !landed && !(name && g.party.is_some()) {
+                    *if press { &mut g.press } else if name { &mut g.naming } else { &mut g.won } = Some(get_time());
                 }
             }
             print(x, &shaders);
-        } else {
-            extra = None;
-            landed = false;
         }
 
         // the desk
@@ -1002,21 +1580,104 @@ async fn run() {
         }
         let f = front.as_ref().unwrap();
         lay_down(f, &shaders, c + vec2(sw * 1.05, -sh * 0.10) * (1.0 - ease), 1.0, 0.16 * (1.0 - ease), 1.0 - ease);
-        if let (Some(x), true, Some(t)) = (&extra, press, g.press) {
+        if let (Some(x), true, Some(t)) = (&extra, press || name, if name { g.naming } else { g.press }) {
             // laid down flat: the spin is for winning
             let k = ((now - t) / 0.25).clamp(0.0, 1.0) as f32;
             let e = 1.0 - (1.0 - k).powi(3);
             draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.04, 0.02, 0.01, 0.50 * k));
             lay_down(x, &shaders, eo + vec2(ew, eh) / 2.0 - vec2(0.0, 26.0) * (1.0 - e), 1.0 + 0.10 * (1.0 - e), 0.0, 0.35 + 0.6 * (1.0 - e));
-        } else if let (Some(x), true, Some(t)) = (&extra, won, g.won) {
+        }
+
+        // the party: the letters turn to gold, a sunburst opens, and up they go
+        let since = g.party.map_or(-1.0, |t| (now - t - party::BURST) as f32);
+        let shut = ((now - g.party_over) / 0.45) as f32;
+        let open = if since > 0.0 { 1.0 - (1.0 - (since / 0.7).min(1.0)).powi(3) } else { (1.0 - shut).clamp(0.0, 1.0) };
+        if open > 0.0 {
+            shaders.burst.set_uniform("Res", vec2(sw, sh));
+            shaders.burst.set_uniform("Seed", (now % 3600.0) as f32);
+            gl_use_material(&shaders.burst);
+            draw_rectangle(0.0, 0.0, sw, sh, Color::new(1.0, 1.0, 1.0, open));
+            gl_use_default_material();
+        }
+        if since > 0.0 {
+            party::fireworks(since, sw, sh, g.slot().issue);
+        }
+        if name || g.party.is_some() {
+            let n = g.tiles.len();
+            let late = g.won.map_or(0.0, |t| (now - t).max(0.0)) as f32;
+            let shake = g.wrong.map_or(0.0, |t| { let q = (now - t) as f32; (q * 46.0).sin() * 7.0 * (-q * 6.0).exp() });
+            // the one being held goes on top
+            let mut order: Vec<usize> = (0..n).collect();
+            order.sort_by_key(|&k| g.drag.is_some_and(|d| d.0 == k));
+            let shown = g.naming.map_or(1.0, |t| ((now - t) / 0.3).clamp(0.0, 1.0) as f32);
+            for k in order {
+                let t = &g.tiles[k];
+                let held = g.drag.is_some_and(|d| d.0 == k && d.3);
+                let Some(p0) = g.party else {
+                    if shown > 0.05 {
+                        let at = t.pos + vec2(if t.slot.is_some() { shake } else { 0.0 }, 0.0);
+                        party::block(&pen, &blocks[t.fixed as usize], t.ch, at, t.size * shown * if held { 1.12 } else { 1.0 }, eu * 58.0, 0.0, 1.0, if held { 1.0 } else { 0.0 }, t.fixed);
+                    }
+                    continue;
+                };
+                let i = t.slot.unwrap_or(k);
+                // one after another they hop and turn over
+                let q = ((now - p0 - 0.15 - i as f64 * 0.085) / 0.34).clamp(0.0, 1.0) as f32;
+                let gold = q >= 0.5 || t.fixed;
+                let hop = (q * std::f32::consts::PI).sin();
+                let (mut at, mut w, mut rot) = (t.pos - vec2(0.0, hop * t.size * 0.55), t.size, 0.0);
+                // then they fly up to make the banner
+                let f = ((since - 0.05 - i as f32 * 0.045) / 0.62).clamp(0.0, 1.0);
+                if f > 0.0 {
+                    let (to, bw, br) = party::banner(i, n, since, sw, sh);
+                    let e = 1.0 + 2.3 * (f - 1.0).powi(3) + 1.3 * (f - 1.0).powi(2);
+                    at = at.lerp(to, e);
+                    w += (bw - w) * e;
+                    rot = br * e + (1.0 - f) * f * 2.4 * if i % 2 == 0 { 1.0 } else { -1.0 };
+                }
+                // and out of the way of the special edition
+                at.y -= late * late * sh * 3.0;
+                if at.y > -w {
+                    let big = party::banner(0, n, 0.0, sw, sh).1;
+                    party::block(&pen, &blocks[gold as usize], t.ch, at, w, if since > 0.0 { big } else { eu * 58.0 }, rot, (q * std::f32::consts::PI).cos(), hop + f * 0.6, gold);
+                }
+            }
+        }
+        if since > 0.0 {
+            let k = party::banner(0, g.tiles.len().max(1), 0.0, sw, sh).1;
+            let late = g.won.map_or(0.0, |t| (now - t).max(0.0)) as f32;
+            if late < 0.12 {
+                party::words(&pen, since, sw, sh, party::PRAISE[g.slot().seed as usize / 11 % party::PRAISE.len()], k);
+            }
+        }
+        if let (Some(x), true, Some(t)) = (&extra, won, g.won) {
             let k = ((now - t) / 1.0).clamp(0.0, 1.0) as f32;
             let e = 1.0 - (1.0 - k).powi(3);
-            draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.04, 0.02, 0.01, 0.50 * k));
+            draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.04, 0.02, 0.01, if g.party.is_some() { 0.22 } else { 0.50 } * k));
             lay_down(x, &shaders, eo + vec2(ew, eh) / 2.0, 0.04 + 0.96 * e, -(1.0 - e) * 4.0 * std::f32::consts::PI, 0.35 + (1.0 - e));
             if k >= 1.0 && !landed {
                 landed = true;
                 play(&snd.bell, on);
             }
+        }
+        if let (Some(p0), Some(w)) = (g.party, g.won) {
+            party::confetti(since - 0.1, sw, sh, 21);
+            party::confetti((now - w - 0.8) as f32, sw, sh, 77);
+            let notes = g.tiles.len().min(((now - p0 - 0.15) / 0.085).max(0.0) as usize + 1);
+            while rung < notes && now > p0 + 0.15 {
+                play(&snd.notes[rung % snd.notes.len()], on);
+                rung += 1;
+            }
+            if since > 0.0 && !blown {
+                blown = true;
+                play(&snd.fanfare, on);
+            }
+            while banged < party::ROCKETS && since > party::bang(banged) {
+                play(&snd.pop, on);
+                banged += 1;
+            }
+        } else {
+            (rung, banged, blown) = (0, 0, false);
         }
 
         // the pencil
@@ -1032,7 +1693,7 @@ async fn run() {
             tip(vec2(5.0, 7.0) * away, Color::new(0.0, 0.0, 0.0, 0.22), -0.66 - 0.05);
             tip(vec2(3.0, 4.0) * away, Color::new(0.0, 0.0, 0.0, 0.22), -0.66 - 0.03);
             tip(Vec2::ZERO, WHITE, -0.66 - 0.06 * press);
-        } else if let (Some(a), true) = (g.sel, i.down) {
+        } else if let (Some(a), true, false) = (g.sel, i.down, up) {
             let d = ((g.to.0 - a.0).signum(), (g.to.1 - a.1).signum());
             let n = (g.to.0 - a.0).abs().max((g.to.1 - a.1).abs());
             let word: String = (0..=n).map(|k| g.puzzle.at((a.0 + d.0 * k, a.1 + d.1 * k)) as char).collect();
@@ -1042,7 +1703,7 @@ async fn run() {
         if let Some((file, at)) = &shot {
             if now - start > *at {
                 get_screen_data().export_png(file);
-                println!("found {}/{} fps {}", g.slot().found.len(), g.puzzle.words.len(), get_fps());
+                println!("found {}/{} spare {}/{} {:?} fps {}", g.slot().found.len(), g.puzzle.words.len(), g.slot().spare.len(), g.free.len(), g.stage(), get_fps());
                 return;
             }
         }

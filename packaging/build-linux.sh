@@ -37,7 +37,7 @@ Installed-Size: $(du -sk $S | cut -f1)
 Depends: libc6 (>= 2.35), libgcc-s1, libasound2t64 | libasound2, libgl1, libx11-6, libxi6, libxkbcommon0
 Maintainer: techytj <31286782+techytj@users.noreply.github.com>
 Homepage: https://github.com/techytj/newshound
-Description: word search printed like an old newspaper
+Description: Nana'\''s Puzzle Search, a word search printed like an old newspaper
  Every puzzle is the front page of a new edition, written and drawn on
  your own computer. Circle the hidden words with a red pencil.
 C
