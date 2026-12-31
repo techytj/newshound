@@ -26,9 +26,11 @@ In every edition, words can run across, down or along a diagonal, forwards or ba
 
 The themes are in `assets/themes.txt`; `cargo test --release -- --ignored --nocapture` plays eighteen months and counts what comes round again.
 
-When the list is done, tap each letter that isn't in a word (or sweep over several). Then a box opens: tap the letters in order, drag them about, or type. Stuck? The first clue there is a riddle, and each one after that puts a letter in its place.
+Can't find a word? Press Hint, then tap that word in the list: a blue ring shows where its first letter is.
 
-Each edition keeps its own game in progress. Keys: `1` `2` `3` switch edition, `C` gives a clue, `N` prints a new edition, `M` turns sound on or off, `F11` is full screen.
+When the list is done, tap each letter that isn't in a word (or sweep over several). Then a box opens: tap the letters in order, drag them about, or type. Stuck there? The first hint is a riddle, and each one after that puts a letter in its place.
+
+Each edition keeps its own game in progress. Keys: `1` `2` `3` switch edition, `C` gives a hint, `N` prints a new edition, `M` turns sound on or off, `F11` is full screen.
 
 The game was called Newshound before version 0.4. The program, its packages and its folders still are, so a new version goes in over the old one and finds your games.
 

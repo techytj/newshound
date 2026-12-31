@@ -165,6 +165,11 @@ struct Game {
     sweep: Option<Cell>,
     record: bool,
     confirm: f64,
+    /// the player is choosing a word from the list to have a hint for, and the one pointed at
+    asking: bool,
+    pick: Option<usize>,
+    /// when the last hint was given
+    shown: f64,
     slide: f64,
     active: f64,
     saved: f64,
@@ -300,6 +305,9 @@ impl Game {
         self.miss = None;
         self.won = None;
         self.confirm = -9.0;
+        self.asking = false;
+        self.pick = None;
+        self.shown = -9.0;
         self.slide = now;
         self.active = now;
         self.save.store();
@@ -451,18 +459,44 @@ impl Game {
             }
             _ => {}
         }
-        let next = (0..self.puzzle.words.len()).find(|i| !self.slot().found.contains(i) && !self.slot().clues.contains(i));
-        if let Some(i) = next {
-            self.slot_mut().clues.push(i);
-            self.save.store();
+        // which word? If only one is left, there is nothing to ask
+        let mut left = (0..self.puzzle.words.len()).filter(|i| !self.slot().found.contains(i));
+        let (one, more) = (left.next(), left.next());
+        match (one, more) {
+            (Some(i), None) => self.point_out(i, now),
+            _ => self.asking = !self.asking,
         }
+        self.pick = None;
+        self.sel = None;
+    }
+    /// The hint for a word on the list: a blue ring round its first letter.
+    fn point_out(&mut self, i: usize, now: f64) {
+        self.slot_mut().clues.retain(|&k| k != i);
+        self.slot_mut().clues.push(i);
+        self.asking = false;
+        self.pick = None;
+        self.shown = now;
+        self.save.store();
+    }
+    /// The word that has its first letter ringed: the last one asked for, until it is found.
+    fn ringed(&self) -> Option<usize> {
+        self.slot().clues.last().copied().filter(|i| !self.slot().found.contains(i))
+    }
+    /// What the slip of paper at the top of the page has to say about hints.
+    fn hint_line(&self, now: f64) -> Option<String> {
+        if self.asking {
+            return Some(self.pick.map_or("Which word can't you find?".into(), |i| self.puzzle.words[i].text.clone()));
+        }
+        let i = self.ringed().filter(|_| now - self.shown < 5.0)?;
+        Some(format!("{} starts in the blue ring", self.puzzle.words[i].text))
     }
 }
 
 fn label(g: &Game, b: Btn, now: f64, broad: bool) -> String {
     match b {
         Btn::Level(i) => LEVELS[i].name.into(),
-        Btn::Clue => "Clue".into(),
+        Btn::Clue if g.asking => "Cancel".into(),
+        Btn::Clue => "Hint".into(),
         Btn::Sound => if g.save.muted { "Sound off" } else { "Sound on" }.into(),
         Btn::New if now < g.confirm => if broad { "Leave this one? Click again" } else { "Sure?" }.into(),
         Btn::New => if broad { "Print a new edition" } else { "New" }.into(),
@@ -512,6 +546,15 @@ fn word_places(p: &Pen, l: &Lay, words: &[puzzle::Word]) -> Vec<(f32, f32, f32, 
         (l.words.x + c as f32 * cw, l.words.y + head + rh * (r as f32 + 0.72), size, p.w(&w.text, size, F::Reg))
     };
     words.iter().enumerate().map(place).collect()
+}
+
+/// The strip of the list that belongs to each word, with no gaps between them: a finger
+/// always lands on one.
+fn word_rows(p: &Pen, l: &Lay, words: &[puzzle::Word]) -> Vec<Rect> {
+    let at = word_places(p, l, words);
+    let rh = at[1].1 - at[0].1;
+    let cw = at.iter().map(|w| w.0 - at[0].0).find(|d| *d > 1.0).unwrap_or(l.words.w);
+    at.iter().map(|w| Rect::new(w.0 - 5.0 * l.u, w.1 - w.2 * 0.36 - rh / 2.0, cw - 2.0 * l.u, rh)).collect()
 }
 
 fn cell_mid(l: &Lay, n: i32, c: Cell) -> Vec2 {
@@ -625,7 +668,7 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
         }
     }
     for &(b, r) in &l.buttons {
-        button(p, r, &label(g, b, now, l.broad), u, b == Btn::Level(g.save.level), g.hover == Some(b));
+        button(p, r, &label(g, b, now, l.broad), u, b == Btn::Level(g.save.level) || b == Btn::Clue && g.asking, g.hover == Some(b));
     }
 }
 
@@ -756,14 +799,28 @@ fn draw_marks(sh: &Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
     if let Some(a) = g.sel {
         capsule(at(a), at(g.to), s * 0.42, BLUSH);
     }
-    for &i in &g.slot().clues {
-        if !g.slot().found.contains(&i) {
-            let c = at(g.puzzle.words[i].a);
-            for ring in 0..2 {
-                let r = s * (0.40 + 0.05 * ring as f32);
-                draw_poly_lines(c.x + ring as f32, c.y, 36, r, 0.0, s * 0.055, WAX_BLUE);
-            }
+    let rows = word_rows(p, l, &g.puzzle.words);
+    if g.asking {
+        for (i, r) in rows.iter().enumerate().filter(|(i, _)| !g.slot().found.contains(i)) {
+            let on = g.pick == Some(i);
+            let q = Rect::new(r.x, r.y + 1.5 * l.u, r.w - 3.0 * l.u, r.h - 3.0 * l.u);
+            draw_rectangle(q.x, q.y, q.w, q.h, if on { Color::new(0.62, 0.76, 0.95, 1.0) } else { Color::new(0.88, 0.93, 0.99, 1.0) });
+            draw_rectangle_lines(q.x, q.y, q.w, q.h, if on { 4.0 } else { 1.6 } * l.u, WAX_BLUE);
         }
+    } else if let Some(i) = g.ringed() {
+        let c = at(g.puzzle.words[i].a);
+        // it beats a few times, so the eye goes to it
+        let t = (now - g.shown) as f32;
+        let beat = if (0.0..4.0).contains(&t) { 0.16 * (t * 5.5).sin().abs() * (1.0 - t / 4.0) } else { 0.0 };
+        draw_circle(c.x, c.y, s * (0.44 + beat), Color::new(0.80, 0.88, 0.98, 1.0));
+        for ring in 0..2 {
+            draw_poly_lines(c.x + ring as f32, c.y, 40, s * (0.42 + beat + 0.05 * ring as f32), 0.0, s * 0.07, WAX_BLUE);
+        }
+        // and the word it belongs to is marked in the list
+        let r = rows[i];
+        let (x, y, size, w) = word_places(p, l, &g.puzzle.words)[i];
+        draw_rectangle(r.x, r.y + 1.5 * l.u, (w + 10.0 * l.u).min(r.w), r.h - 3.0 * l.u, Color::new(0.80, 0.88, 0.98, 1.0));
+        draw_line(x, y + size * 0.16, x + w, y + size * 0.16, 2.2 * l.u, WAX_BLUE);
     }
     let places = word_places(p, l, &g.puzzle.words);
     let w = (s * 0.075).clamp(1.8, 4.2);
@@ -806,9 +863,9 @@ fn draw_extra(sh: &mut Sheet, p: &Pen, g: &Game, u: f32) {
     let n = g.puzzle.words.len();
     let word = &g.puzzle.secret;
     let clues = match g.clues() {
-        0 => "without a single clue".to_string(),
-        1 => "with one clue".to_string(),
-        n => format!("with {} clues", number(n).to_lowercase()),
+        0 => "without a single hint".to_string(),
+        1 => "with one hint".to_string(),
+        n => format!("with {} hints", number(n).to_lowercase()),
     };
     let line = format!("{} edition solved in {}, {clues}", LEVELS[g.save.level].name, clock(g.slot().secs));
     let rec = if g.record { "A new record for these pages".to_string() } else { format!("Best time remains {}", clock(g.best().unwrap_or(0.0))) };
@@ -943,13 +1000,13 @@ fn lay_down(sh: &Sheet, s: &Shaders, c: Vec2, scale: f32, rot: f32, lift: f32) {
 
 /// Under a finger the letters are hidden, so the word is spelled out large at the very
 /// top of the page: always the same place, and above the grid, where no hand is.
-fn slip(p: &Pen, word: &str, l: &Lay, o: Vec2, sw: f32) {
+fn slip(p: &Pen, word: &str, l: &Lay, o: Vec2) {
     let u = l.u;
     let (y, h) = (l.mast.y + o.y, l.strip.bottom() - l.mast.y - 1.0 * u);
     let size = p.fit(word, l.mast.w - 40.0 * u, h * 0.80, F::Bold);
     // (wide enough from the start that it doesn't jump about with every letter)
     let w = (p.w(word, size, F::Bold) + 40.0 * u).max(l.grid.w * 0.62).min(l.mast.w);
-    let x = (l.grid.center().x + o.x - w / 2.0).clamp(4.0, (sw - w - 4.0).max(4.0));
+    let x = (l.grid.center().x + o.x - w / 2.0).clamp(l.mast.x + o.x, (l.mast.right() + o.x - w).max(l.mast.x + o.x));
     for i in 0..6 {
         let g = (6.0 - i as f32) * u;
         draw_rectangle(x - g + 2.0 * u, y - g + 5.0 * u, w + 2.0 * g, h + 2.0 * g, Color::new(0.05, 0.02, 0.0, 0.08));
@@ -1105,6 +1162,9 @@ async fn run() {
         sweep: None,
         record: false,
         confirm: -9.0,
+        asking: false,
+        pick: None,
+        shown: -9.0,
         slide: 0.0,
         active: 0.0,
         saved: 0.0,
@@ -1139,7 +1199,10 @@ async fn run() {
         }
     }
     if arg("--clue").is_some() {
-        g.clue(start, &snd);
+        match arg("--clue").and_then(|n| n.parse::<usize>().ok()) {
+            Some(n) => g.point_out(n, start),
+            None => g.clue(start, &snd),
+        }
     }
 
     let mut front: Option<Sheet> = None;
@@ -1274,7 +1337,27 @@ async fn run() {
             } else if !i.down {
                 g.sweep = None;
             }
+        } else if !up && settled && g.asking && g.stage() == Stage::Find && !(i.pressed && l.grid.contains(i.pos - o)) {
+            // slide along the list to the word, and let go
+            let rows = word_rows(&pen, &l, &g.puzzle.words);
+            let hit = rows.iter().position(|r| r.contains(i.pos - o)).filter(|k| !g.slot().found.contains(k));
+            let was = g.pick;
+            if i.released {
+                if let Some(k) = hit.or(g.pick) {
+                    g.point_out(k, now);
+                    play(&snd.scratch, on);
+                }
+            } else {
+                g.pick = if finger && !i.down { None } else { hit };
+                if g.pick != was && g.pick.is_some() && i.down {
+                    play(&snd.tick, on);
+                }
+            }
+            if i.cancel {
+                g.asking = false;
+            }
         } else if !up && settled && g.won.is_none() && g.stage() == Stage::Find {
+            g.asking &= !i.pressed;
             let n = g.puzzle.size;
             let s = l.grid.w / n as f32;
             let q = i.pos - o - vec2(l.grid.x, l.grid.y);
@@ -1464,7 +1547,7 @@ async fn run() {
         // print: only what has changed since the last frame
         let f = front.as_mut().unwrap();
         f.seed = (g.slot().issue % 17) as f32 + 1.0;
-        let key = format!("{} {} {} {} {:?} {:?} {} {} {}", g.slot().seed, g.save.level, g.slot().found.len(), g.slot().spare.len(), g.stage(), g.hover, g.slot().secs as u32, now < g.confirm, g.save.muted);
+        let key = format!("{} {} {} {} {:?} {:?} {} {} {}", g.slot().seed, g.save.level, g.slot().found.len(), g.slot().spare.len(), g.stage(), g.hover, g.slot().secs as u32, now < g.confirm, g.save.muted) + if g.asking { "?" } else { "" };
         if f.ink_key != key || f.again {
             f.again = f.ink_key != key;
             let first = f.ink_key.is_empty();
@@ -1475,8 +1558,8 @@ async fn run() {
                 g.slide = get_time(); // cutting the engraving took a moment: slide from here
             }
         }
-        let moving = g.found_at.iter().any(|t| now - t < LOOP_T + 0.1) || g.miss.is_some_and(|m| now - m.2 < 0.45) || now - g.listed < 1.2 || g.spare_at.iter().any(|t| now - t < 0.4);
-        let key = format!("{} {:?} {:?} {:?} {:?} {:?} {}", g.slot().seed, g.slot().spare, g.sel, g.to, g.slot().found, g.slot().clues, if moving { now } else { 0.0 });
+        let moving = g.found_at.iter().any(|t| now - t < LOOP_T + 0.1) || g.miss.is_some_and(|m| now - m.2 < 0.45) || now - g.listed < 1.2 || now - g.shown < 4.1 || g.spare_at.iter().any(|t| now - t < 0.4);
+        let key = format!("{} {:?} {:?} {:?} {:?} {:?} {}", g.slot().seed, g.slot().spare, g.sel, g.to, g.slot().found, (&g.slot().clues, g.asking, g.pick), if moving { now } else { 0.0 });
         if f.marks_key != key {
             draw_marks(f, &pen, &g, &l, now);
             f.marks_key = key;
@@ -1651,6 +1734,10 @@ async fn run() {
             let q = i.pos + d;
             draw_texture_ex(&pencil, q.x - wide / 2.0, q.y, col, DrawTextureParams { dest_size: Some(vec2(wide, len)), rotation: rot, pivot: Some(q), ..Default::default() });
         };
+        let held = i.down && g.sel.is_some();
+        if let Some(line) = g.hint_line(now).filter(|_| !up && !held && g.stage() == Stage::Find) {
+            slip(&pen, &line, &l, o);
+        }
         if !finger {
             let away = 1.0 - 0.7 * press;
             tip(vec2(5.0, 7.0) * away, Color::new(0.0, 0.0, 0.0, 0.22), -0.66 - 0.05);
@@ -1660,7 +1747,7 @@ async fn run() {
             let d = ((g.to.0 - a.0).signum(), (g.to.1 - a.1).signum());
             let n = (g.to.0 - a.0).abs().max((g.to.1 - a.1).abs());
             let word: String = (0..=n).map(|k| g.puzzle.at((a.0 + d.0 * k, a.1 + d.1 * k)) as char).collect();
-            slip(&pen, &word, &l, o, sw);
+            slip(&pen, &word, &l, o);
         }
 
         if let Some((file, at)) = &shot {

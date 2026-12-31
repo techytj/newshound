@@ -128,6 +128,20 @@ const tests = {
     is("back to the old one", await b.open(s.url), "v1"); is("and stays", await b.open(s.url), "v1");
   },
   // a page with its list done: sweep up the letters left over by touch, get the word wrong, then right
+  async "a hint for a chosen word"(b, s, is) {
+    await b.size(390, 844);
+    is("opens", await b.open(s.url), "v1"); await sleep(1500);
+    const save = (k) => b.ev(`JSON.parse(localStorage.getItem("newshound-save")).${k}`);
+    const touch = (type, x, y) => b.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+    const tap = async (x, y) => { await touch("touchStart", x, y); await sleep(200); await touch("touchEnd"); await sleep(400); };
+    // before Hint is pressed, the list does nothing
+    await tap(60, 530); is("only when asked", await save("slots[0].clues.length"), 0);
+    await tap(65, 799); await b.shot("hint-1");
+    // down on one word, slide to the next, let go
+    await touch("touchStart", 60, 495); await sleep(250); await touch("touchMove", 60, 527); await sleep(400); await b.shot("hint-2"); await touch("touchEnd");
+    is("the word under the finger", await until(() => save("slots[0].clues.join()")), "1"); await b.shot("hint-3");
+    await tap(65, 799); await tap(65, 799); await tap(60, 495); is("cancelled", await save("slots[0].clues.join()"), "1");
+  },
   async "the missing word"(b, s, is) {
     const slot = {"seed":1798734061449686,"theme":0,"issue":1,"grid":"GPLHCWBCNTARIDAAHUSRNAGERMBAEEGWHCAOMIREPNTKELPONFLSHIPWRECKAPORTHOLEKNAUFOGHORNKTSCOMPASSILECAPTAIN","words":[["CABIN",[4,0],[8,4]],["CAPTAIN",[3,9],[9,9]],["COMPASS",[3,8],[9,8]],["CRAB",[3,3],[6,0]],["DECK",[3,1],[3,4]],["FOGHORN",[3,7],[9,7]],["GANGPLANK",[0,0],[0,8]],["HAMMOCK",[3,0],[9,6]],["KELP",[3,4],[6,4]],["LIGHTHOUSE",[2,0],[2,9]],["MAST",[6,3],[9,0]],["PIER",[6,4],[9,1]],["PORTHOLE",[1,6],[8,6]],["PRAWN",[1,0],[1,4]],["REEF",[9,1],[9,4]],["ROPE",[4,2],[7,5]],["SHIPWRECK",[1,5],[9,5]],["WHARF",[5,0],[9,4]]],"secret":"NAUTICAL","found":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17],"clues":[],"secs":40};
     const save = JSON.stringify({ slots: [null, slot, null], best: [null, 61, null], level: 1, issue: 1, muted: true });
