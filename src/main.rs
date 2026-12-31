@@ -14,12 +14,11 @@ mod pen;
 mod platform;
 mod puzzle;
 mod save;
-mod secrets;
 mod shaders;
 mod update;
 
 use audio::{play, Sounds};
-use editions::DESKS;
+use editions::themes;
 use layout::{missing_places, name_lay, name_size, Btn, Lay};
 use macroquad::prelude::*;
 use pen::*;
@@ -200,7 +199,7 @@ impl Game {
     }
     /// Which engraving, and which way round.
     fn plate(&self) -> (usize, bool) {
-        (self.slot().theme, self.slot().seed / 7 % 2 == 1)
+        (themes()[self.slot().theme].plate, self.slot().seed / 7 % 2 == 1)
     }
     fn stage(&self) -> Stage {
         let s = self.slot();
@@ -226,7 +225,7 @@ impl Game {
         self.slot().clues.len() + self.slot().helps
     }
     fn hint(&self) -> &'static str {
-        secrets::SECRETS[self.slot().theme].iter().find(|s| s.0 == self.puzzle.secret).map_or("", |s| s.1)
+        themes()[self.slot().theme].secrets.iter().find(|s| s.0 == self.puzzle.secret).map_or("", |s| s.1)
     }
     fn pop(&self, now: f64) -> Option<Pop> {
         if self.won.is_some_and(|t| now >= t) {
@@ -245,14 +244,14 @@ impl Game {
         let mut kept = self.save.slots[level].as_ref().and_then(|s| Puzzle::restore(&s.grid, &s.words, &s.secret));
         let done = self.save.slots[level].as_ref().map_or(true, |s| {
             // (a game from before there were missing words is played to its end, if it was begun)
-            s.named || s.theme >= DESKS.len() || kept.is_none() && (!s.grid.is_empty() || s.found.is_empty() || s.found.len() >= LEVELS[level].old.1)
+            s.named || s.theme >= themes().len() || kept.is_none() && (!s.grid.is_empty() || s.found.is_empty() || s.found.len() >= LEVELS[level].old.1)
         });
         if fresh || done {
             self.save.issue += 1;
-            let theme = arg("--theme").and_then(|t| t.parse().ok()).unwrap_or((self.save.issue as usize - 1) % DESKS.len());
             let seed = arg("--seed").and_then(|t| t.parse().ok()).unwrap_or((platform::unix_secs() * 1e6) as u64 ^ self.save.issue as u64);
+            let theme = arg("--theme").and_then(|t| t.parse().ok()).unwrap_or_else(|| editions::next_theme(&self.save.themes, level, &self.save.recent, seed));
             let pool = editions::word_pool(theme, &self.save.recent, seed);
-            let secrets = editions::secret_pool(theme, &self.save.recent, seed);
+            let secrets = editions::secret_pool(theme, level, &self.save.recent, seed);
             let p = Puzzle::new(&strs(&pool), &strs(&secrets), level, seed);
             self.save.slots[level] = Some(Slot {
                 seed,
@@ -267,7 +266,7 @@ impl Game {
         }
         let s = self.slot().clone();
         self.puzzle = kept.unwrap_or_else(|| {
-            let pool = if s.pool.is_empty() { DESKS[s.theme].words[..26].to_vec() } else { strs(&s.pool) };
+            let pool = if s.pool.is_empty() { themes()[s.theme].words[..26].to_vec() } else { strs(&s.pool) };
             Puzzle::old(&pool, level, s.seed)
         });
         self.free = self.puzzle.spare();
@@ -275,8 +274,10 @@ impl Game {
             let used: Vec<String> = self.puzzle.words.iter().map(|w| w.text.clone()).chain([self.puzzle.secret.clone()]).collect();
             self.save.recent.retain(|w| !used.contains(w));
             self.save.recent.extend(used);
-            let extra = self.save.recent.len().saturating_sub(900);
+            let extra = self.save.recent.len().saturating_sub(12_000);
             self.save.recent.drain(..extra);
+            self.save.themes.retain(|t| *t != s.theme);
+            self.save.themes.push(s.theme);
         }
         let n = self.puzzle.words.len();
         self.slot_mut().found.retain(|&i| i < n);
@@ -536,7 +537,8 @@ fn draw_ink(sh: &mut Sheet, p: &Pen, g: &Game, l: &Lay, now: f64) {
     let sy = st.y + 3.4 * u + (st.h - 3.4 * u) / 2.0 + ss * 0.31;
     p.t(&format!("No. {}", g.slot().issue), st.x + 2.0 * u, sy, ss, F::Reg, INK);
     p.tc(&platform::date(if l.broad { "%A, %B %-d, %Y" } else { "%a, %b %-d, %Y" }), mid, sy, ss, F::Bold, INK);
-    p.tr(&format!("Theme: {}", secrets::TOPICS[g.slot().theme]), st.right() - 2.0 * u, sy, ss, F::Reg, INK);
+    let about = format!("Theme: {}", themes()[g.slot().theme].name);
+    p.tr(&about, st.right() - 2.0 * u, sy, p.fit(&about, st.w * 0.36, ss, F::Reg), F::Reg, INK);
 
     if l.broad {
         let x = (l.grid.right() + l.words.x) / 2.0;
@@ -696,7 +698,7 @@ fn draw_name(sh: &mut Sheet, p: &Pen, g: &Game, u: f32) {
         rule(m, 60.0 * u, w - m, 60.0 * u, 0.8 * u);
     }
     p.tc("The Missing Word", mid, l.title.0, p.fit("The Missing Word", cw, l.title.1, F::Head), F::Head, INK);
-    let sub = format!("{} letters, to do with {}", number(n), secrets::TOPICS[g.slot().theme]);
+    let sub = format!("{} letters, to do with {}", number(n), themes()[g.slot().theme].name);
     p.tc(&sub, mid, l.sub, p.fit(&sub, cw, 18.0 * u, F::Ital), F::Ital, INK);
     let (text, f) = if g.solved() {
         ("That's it!".to_string(), F::Bold)
@@ -939,19 +941,23 @@ fn lay_down(sh: &Sheet, s: &Shaders, c: Vec2, scale: f32, rot: f32, lift: f32) {
     draw_texture_ex(&sh.out.texture, c.x - w / 2.0, c.y - h / 2.0, WHITE, whole(w, h));
 }
 
-/// Under a finger the letters are hidden: a slip of paper above it spells them out.
-fn slip(p: &Pen, word: &str, at: Vec2, sw: f32) {
-    let size = 26.0;
-    let w = p.w(word, size, F::Bold) + 30.0;
-    let x = (at.x - w / 2.0).clamp(6.0, (sw - w - 6.0).max(6.0));
-    let y = if at.y > 110.0 { at.y - 98.0 } else { at.y + 54.0 };
-    for i in 0..5 {
-        let g = 5.0 - i as f32;
-        draw_rectangle(x - g + 2.0, y - g + 5.0, w + 2.0 * g, 42.0 + 2.0 * g, Color::new(0.05, 0.02, 0.0, 0.07));
+/// Under a finger the letters are hidden, so the word is spelled out large at the very
+/// top of the page: always the same place, and above the grid, where no hand is.
+fn slip(p: &Pen, word: &str, l: &Lay, o: Vec2, sw: f32) {
+    let u = l.u;
+    let (y, h) = (l.mast.y + o.y, l.strip.bottom() - l.mast.y - 1.0 * u);
+    let size = p.fit(word, l.mast.w - 40.0 * u, h * 0.80, F::Bold);
+    // (wide enough from the start that it doesn't jump about with every letter)
+    let w = (p.w(word, size, F::Bold) + 40.0 * u).max(l.grid.w * 0.62).min(l.mast.w);
+    let x = (l.grid.center().x + o.x - w / 2.0).clamp(4.0, (sw - w - 4.0).max(4.0));
+    for i in 0..6 {
+        let g = (6.0 - i as f32) * u;
+        draw_rectangle(x - g + 2.0 * u, y - g + 5.0 * u, w + 2.0 * g, h + 2.0 * g, Color::new(0.05, 0.02, 0.0, 0.08));
     }
-    draw_rectangle(x, y, w, 42.0, Color::new(0.95, 0.92, 0.85, 1.0));
-    draw_rectangle_lines(x + 3.0, y + 3.0, w - 6.0, 36.0, 1.6, INK);
-    p.tc(word, x + w / 2.0, y + 30.0, size, F::Bold, INK);
+    draw_rectangle(x, y, w, h, Color::new(0.98, 0.96, 0.90, 1.0));
+    draw_rectangle_lines(x, y, w, h, 3.0 * u, INK);
+    draw_rectangle_lines(x + 4.0 * u, y + 4.0 * u, w - 8.0 * u, h - 8.0 * u, 1.6 * u, INK);
+    p.tc(word, x + w / 2.0, y + h / 2.0 + size * 0.35, size, F::Bold, INK);
 }
 
 /// Test aid (`--bot`): plays through the real mouse code, by drag and by click in turn.
@@ -1187,6 +1193,13 @@ async fn run() {
         };
         if botting && now - start > 1.2 {
             i = bot(&g, &l, o, now, &mut step);
+        }
+        // test aid: a finger resting at the end of the longest word
+        if arg("--hold").is_some() && now - start > 1.0 {
+            let w = g.puzzle.words.iter().max_by_key(|w| w.text.len()).unwrap();
+            let first = g.sel.is_none();
+            i.pos = cell_mid(&l, g.puzzle.size, if first { w.a } else { w.b }) + o;
+            (i.pressed, i.down) = (first, true);
         }
         if !touches().is_empty() {
             finger = true;
@@ -1647,7 +1660,7 @@ async fn run() {
             let d = ((g.to.0 - a.0).signum(), (g.to.1 - a.1).signum());
             let n = (g.to.0 - a.0).abs().max((g.to.1 - a.1).abs());
             let word: String = (0..=n).map(|k| g.puzzle.at((a.0 + d.0 * k, a.1 + d.1 * k)) as char).collect();
-            slip(&pen, &word, i.pos, sw);
+            slip(&pen, &word, &l, o, sw);
         }
 
         if let Some((file, at)) = &shot {

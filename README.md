@@ -14,7 +14,7 @@ That isn't the end of it. The letters nobody circled spell one more word, to do 
 
 ## Playing
 
-Drag from the first letter of a word to the last, or click the first letter and then the last. Right-click or Esc cancels. On a touch screen, a slip of paper above your finger spells out the letters you've covered.
+Drag from the first letter of a word to the last, or click the first letter and then the last. Right-click or Esc cancels. On a touch screen, the letters you've covered are spelled out large at the top of the page, clear of your hand.
 
 | Edition | Grid | Words | Missing word |
 |---|---|---|---|
@@ -22,7 +22,9 @@ Drag from the first letter of a word to the last, or click the first letter and 
 | Evening | 10 x 10 | 12 to 19 | 7 to 9 letters |
 | Sunday | 12 x 12 | 16 to 26 | 8 to 10 letters |
 
-In every edition, words can run across, down or along a diagonal, forwards or backwards.
+In every edition, words can run across, down or along a diagonal, forwards or backwards. There are 124 themes, about 5,500 different words and 2,700 missing words, each with its own riddle. The game remembers what it has shown you: a missing word only comes back once you have seen the others, and a theme or a word rests as long as it can.
+
+The themes are in `assets/themes.txt`; `cargo test --release -- --ignored --nocapture` plays eighteen months and counts what comes round again.
 
 When the list is done, tap each letter that isn't in a word (or sweep over several). Then a box opens: tap the letters in order, drag them about, or type. Stuck? The first clue there is a riddle, and each one after that puts a letter in its place.
 

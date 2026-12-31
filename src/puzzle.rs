@@ -34,7 +34,7 @@ pub struct Level {
     /// how many words, at least and at most
     words: (usize, usize),
     /// how long the missing word is
-    secret: (usize, usize),
+    pub secret: (usize, usize),
     /// size, words and ways in the versions before there was a missing word
     pub old: (i32, usize, usize),
 }
@@ -117,9 +117,11 @@ impl Puzzle {
         let n = lv.size;
         let at = |c: Cell| (c.1 * n + c.0) as usize;
         // any of the four missing words that have rested longest will do
-        let mut fit: Vec<&str> = secrets.iter().copied().filter(|s| (lv.secret.0..=lv.secret.1).contains(&s.len())).collect();
+        let mut fit: Vec<&str> = secrets.iter().copied().collect();
         fit.truncate(4);
         rng.shuffle(&mut fit);
+        // just one of them, or the longest would nearly always win
+        fit.truncate(1);
         let least = fit.iter().map(|s| s.len()).min()?;
         let mut p = Puzzle { size: n, grid: vec![0; (n * n) as usize], words: vec![], secret: String::new() };
         // which ways the words through each square run, so that no two share a line
@@ -351,19 +353,24 @@ impl Puzzle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editions::{secret_pool, word_pool, DESKS};
+    use crate::editions::{next_theme, secret_pool, themes, word_pool};
 
     fn make(t: usize, lv: usize, seed: u64) -> Puzzle {
-        let (pool, secrets) = (word_pool(t, &[], seed), secret_pool(t, &[], seed));
+        let (pool, secrets) = (word_pool(t, &[], seed), secret_pool(t, lv, &[], seed));
+        print(&pool, &secrets, lv, seed)
+    }
+
+    fn print(pool: &[String], secrets: &[String], lv: usize, seed: u64) -> Puzzle {
         Puzzle::new(&pool.iter().map(|w| w.as_str()).collect::<Vec<_>>(), &secrets.iter().map(|w| w.as_str()).collect::<Vec<_>>(), lv, seed)
     }
 
     #[test]
     fn every_edition_hides_a_missing_word() {
+        let sums = std::sync::Mutex::new(([[0i32; 8]; 3], [0.0f64; 3], [vec![], vec![], vec![]]));
         let desk = |t: usize| {
             for lv in 0..3 {
                 let (mut ways, mut told, mut slow, mut count) = ([0; 8], std::collections::HashSet::new(), 0.0f64, vec![]);
-                for seed in 0..60 {
+                for seed in 0..6 {
                     let t0 = std::time::Instant::now();
                     let p = make(t, lv, seed);
                     slow = slow.max(t0.elapsed().as_secs_f64());
@@ -388,22 +395,88 @@ mod tests {
                         assert!(p.spare().iter().filter(|&&i| i % n == k).count() <= (n + 1) / 3 && p.spare().iter().filter(|&&i| i / n == k).count() <= (n + 1) / 3);
                     }
                     assert!((l.secret.0..=l.secret.1).contains(&left.len()));
-                    assert!(!DESKS[t].words.contains(&p.secret.as_str()));
+                    assert!(!themes()[t].words.contains(&p.secret.as_str()));
                     count.push(p.words.len());
                     told.insert(p.secret);
                 }
-                let (all, few) = (ways.iter().sum::<i32>(), *ways.iter().min().unwrap());
-                println!("desk {t} level {lv}: {}..{} words, {} secrets, slowest {:.0} ms, ways {ways:?}", count.iter().min().unwrap(), count.iter().max().unwrap(), told.len(), slow * 1e3);
-                assert!(few * 32 > all, "leans on some directions: {ways:?}");
-                assert!(told.len() >= 5, "always the same missing words: {told:?}");
+                assert!(told.len() >= 2, "always the same missing words: {told:?}");
+                let mut all = sums.lock().unwrap();
+                for (a, w) in all.0[lv].iter_mut().zip(ways) {
+                    *a += w;
+                }
+                all.1[lv] = all.1[lv].max(slow);
+                all.2[lv].extend(count);
             }
         };
-        std::thread::scope(|s| (0..DESKS.len()).for_each(|t| drop(s.spawn(move || desk(t)))));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| loop {
+                    let t = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if t >= themes().len() {
+                        break;
+                    }
+                    desk(t);
+                });
+            }
+        });
+        let all = sums.into_inner().unwrap();
+        for lv in 0..3 {
+            let (ways, count) = (all.0[lv], &all.2[lv]);
+            println!("level {lv}: {}..{} words, slowest {:.0} ms, ways {ways:?}", count.iter().min().unwrap(), count.iter().max().unwrap(), all.1[lv] * 1e3);
+            assert!(ways.iter().min().unwrap() * 32 > ways.iter().sum::<i32>(), "leans on some directions: {ways:?}");
+        }
+    }
+
+    /// Someone who plays `each` puzzles of every edition listed, day after day: gives how many
+    /// missing words came round again, and how many puzzles apart the same word was, sorted.
+    fn play(levels: &[usize], days: usize) -> (usize, Vec<usize>) {
+        let (mut recent, mut seen, mut told, mut again): (Vec<String>, Vec<usize>, _, usize) = (vec![], vec![], std::collections::HashSet::new(), 0);
+        let (mut last, mut gaps, mut n) = (std::collections::HashMap::<String, usize>::new(), vec![], 0);
+        for day in 0..days {
+            for &lv in levels {
+                n += 1;
+                let seed = (day * 31 + n * 7919) as u64;
+                let t = next_theme(&seen, lv, &recent, seed);
+                let p = print(&word_pool(t, &recent, seed), &secret_pool(t, lv, &recent, seed), lv, seed);
+                again += !told.insert(p.secret.clone()) as usize;
+                let used: Vec<String> = p.words.iter().map(|w| w.text.clone()).chain([p.secret]).collect();
+                gaps.extend(used.iter().filter_map(|w| last.insert(w.clone(), n)).map(|was| n - was));
+                recent.retain(|w| !used.contains(w));
+                recent.extend(used);
+                seen.retain(|s| *s != t);
+                seen.push(t);
+            }
+        }
+        gaps.sort();
+        (again, gaps)
+    }
+
+    /// Three months of playing all three editions daily. (`--ignored` runs eighteen.)
+    #[test]
+    fn nothing_comes_round_too_soon() {
+        let (again, gaps) = play(&[0, 1, 2], 60);
+        assert_eq!(again, 0);
+        assert!(gaps[gaps.len() / 20] >= 8, "words come back too soon: {:?}", &gaps[..20]);
+    }
+
+    #[test]
+    #[ignore]
+    fn eighteen_months() {
+        std::thread::scope(|s| {
+            for (who, levels) in [("one of each a day", &[0, 1, 2][..]), ("two Mornings a day", &[0, 0]), ("two Evenings a day", &[1, 1]), ("two Sundays a day", &[2, 2]), ("one Morning a day", &[0]), ("four Mornings a day", &[0, 0, 0, 0])] {
+                s.spawn(move || {
+                    let (again, g) = play(levels, 548);
+                    let at = |f: f32| g[(g.len() as f32 * f) as usize] / levels.len();
+                    println!("{who}: {} puzzles, {again} missing words again; days before a word is seen again: middle {}, soonest tenth {}, soonest hundredth {}", 548 * levels.len(), at(0.5), at(0.1), at(0.01));
+                });
+            }
+        });
     }
 
     #[test]
     fn old_games_keep_their_puzzle() {
-        let p = Puzzle::old(&DESKS[0].words[..26], 1, 7);
+        let p = Puzzle::old(&themes()[0].words[..26], 1, 7);
         assert_eq!(&p.grid[..13], b"RJVPWWTAOOLPK");
         assert_eq!((p.words[0].text.as_str(), p.words[11].text.as_str()), ("BEACON", "WHARF"));
         assert!(p.spare().is_empty());

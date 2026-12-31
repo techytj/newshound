@@ -1,147 +1,99 @@
-//! The word lists. Every puzzle is made on the spot, on the player's own device, from
-//! the words of one theme. Nothing is ever fetched.
+//! The themes: their words and their missing words, from assets/themes.txt, which is built
+//! into the game. Every puzzle is made from them on the spot, on the player's own device.
+//! Nothing is ever fetched.
+//!
+//! In that file a theme starts with `@name|picture`, then come its words on one line, then
+//! its missing words, each with a hint. New themes go at the end: saved games know a theme
+//! by its place. The first 26 words of the first eight must stay as they are, because games
+//! saved by version 0.1 depend on them.
 
-use crate::puzzle::Rng;
-use crate::secrets::SECRETS;
+use crate::puzzle::{Rng, LEVELS};
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
-/// One theme.
-pub struct Desk {
-    /// The first 26 are the ones version 0.1 used, in its order: its saved games
-    /// depend on them.
-    pub words: &'static [&'static str],
+pub struct Theme {
+    /// As in "seven letters, to do with ...".
+    pub name: &'static str,
+    /// Which engraving goes with it.
+    pub plate: usize,
+    pub words: Vec<&'static str>,
+    /// Missing words, each with its hint. None is in the list above, or in any other theme,
+    /// or can be rearranged into another everyday word.
+    pub secrets: Vec<(&'static str, &'static str)>,
 }
 
-/// The words a new puzzle may use: the desk's list, resting any seen lately.
+pub fn themes() -> &'static [Theme] {
+    static ALL: OnceLock<Vec<Theme>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let upper = |s: &str| -> &'static str { s.to_uppercase().leak() };
+        let mut all: Vec<Theme> = vec![];
+        for block in include_str!("../assets/themes.txt").split('@').skip(1) {
+            let mut lines = block.lines();
+            let (name, plate) = lines.next().and_then(|l| l.split_once('|')).expect("a theme's name");
+            let words = upper(lines.next().unwrap()).split(' ').collect();
+            let secrets = lines.filter_map(|l| l.split_once(' ')).map(|(w, hint)| (upper(w), hint)).collect();
+            all.push(Theme { name, plate: plate.parse().unwrap(), words, secrets });
+        }
+        all
+    })
+}
+
+/// When each word was last seen: the higher, the later.
+fn last_seen(recent: &[String]) -> HashMap<&str, usize> {
+    recent.iter().enumerate().map(|(i, w)| (w.as_str(), i + 1)).collect()
+}
+
+/// The theme for a new puzzle: one of the dozen that have rested longest, and not with
+/// the picture that was on either of the last two. Those with a missing word left that
+/// this player has never seen go first.
+pub fn next_theme(seen: &[usize], level: usize, recent: &[String], seed: u64) -> usize {
+    let all = themes();
+    let mut v: Vec<usize> = (0..all.len()).collect();
+    Rng::new(seed ^ 0x7E3E).shuffle(&mut v);
+    v.sort_by_key(|t| seen.iter().rposition(|s| s == t).map_or(0, |i| i + 1));
+    v.truncate(all.len() / 2);
+    let known = last_seen(recent);
+    let (fresh, rest): (Vec<usize>, Vec<usize>) = v.iter().partition(|t| all[**t].secrets.iter().any(|(w, _)| fits(w, level, 0) && !known.contains_key(w)));
+    v = [fresh, rest].concat();
+    v.truncate(12);
+    let just = |t: &usize| seen.iter().rev().take(2).any(|s| all.get(*s).is_some_and(|s| s.plate == all[*t].plate));
+    v.iter().copied().find(|t| !just(t)).unwrap_or(v[0])
+}
+
+/// Is this missing word the right length for the level, give or take?
+fn fits(w: &str, level: usize, slack: usize) -> bool {
+    let (least, most) = LEVELS[level].secret;
+    (least - slack..=most + slack).contains(&w.len())
+}
+
+/// The words a new puzzle may use, those that have rested longest first.
 pub fn word_pool(theme: usize, recent: &[String], seed: u64) -> Vec<String> {
-    let mut v: Vec<&str> = DESKS[theme].words.to_vec();
+    let mut v = themes()[theme].words.clone();
     Rng::new(seed ^ 0xB00C).shuffle(&mut v);
-    // least recently used first, so nothing repeats until it must
-    v.sort_by_key(|w| recent.iter().rposition(|r| r == w).map_or(0, |i| i + 1));
+    let seen = last_seen(recent);
+    v.sort_by_key(|w| seen.get(w).copied().unwrap_or(0));
+    // the rest sit this one out, however well they would fit
+    v.truncate(64);
     v.into_iter().map(String::from).collect()
 }
 
-/// The missing words a new puzzle may hide, rested the same way.
-pub fn secret_pool(theme: usize, recent: &[String], seed: u64) -> Vec<String> {
-    let mut v: Vec<&str> = SECRETS[theme].iter().map(|s| s.0).collect();
+/// The missing words a new puzzle may hide: only ones never seen before while there are
+/// any, even if that takes one a letter longer or shorter than usual.
+pub fn secret_pool(theme: usize, level: usize, recent: &[String], seed: u64) -> Vec<String> {
+    let mut v: Vec<&str> = themes()[theme].secrets.iter().map(|s| s.0).collect();
     Rng::new(seed ^ 0x5EC7).shuffle(&mut v);
-    v.sort_by_key(|w| recent.iter().rposition(|r| r == w).map_or(0, |i| i + 1));
+    let seen = last_seen(recent);
+    for slack in 0..2 {
+        let fresh: Vec<String> = v.iter().filter(|w| fits(w, level, slack) && !seen.contains_key(*w)).map(|w| w.to_string()).collect();
+        if !fresh.is_empty() {
+            return fresh;
+        }
+    }
+    v.retain(|w| fits(w, level, 0));
+    v.sort_by_key(|w| seen.get(w).copied());
+    v.truncate(4);
     v.into_iter().map(String::from).collect()
 }
-
-pub const DESKS: [Desk; 8] = [
-    // harbour
-    Desk {
-        words: &[
-            "LIGHTHOUSE", "HARBOUR", "ANCHOR", "SAILOR", "BEACON", "TIDE", "SCHOONER", "LANTERN", "KEEPER", "CAPTAIN", "SEAGULL", "COMPASS",
-            "RUDDER", "MAST", "VOYAGE", "JETTY", "LOBSTER", "FOGHORN", "WHARF", "BREEZE", "OYSTER", "HORIZON", "DRIFTWOOD", "PELICAN",
-            "ROPE", "GALLEY", "PORTHOLE", "BUOY", "DOLPHIN", "TRAWLER", "MARINER", "HARPOON", "BARNACLE", "SEAWEED", "ISLAND", "LAGOON",
-            "CURRENT", "SHIPWRECK", "MERMAID", "FERRY", "CANOE", "PADDLE", "SHORELINE", "CRAB", "STARBOARD", "HAMMOCK", "SEASHELL", "SAND",
-            "MACKEREL", "HERRING", "TURTLE", "WALRUS", "PENGUIN", "KAYAK", "SPYGLASS", "GANGPLANK", "TUGBOAT", "SANDBAR", "WHIRLPOOL",
-            "SEAHORSE", "OCTOPUS", "CUTLASS",
-            // little ones, to fill the corners
-            "GULL", "DOCK", "DECK", "HULL", "KNOT", "WAVE", "SAIL", "OARS", "REEF", "SURF", "CREW", "SHIP",
-            "COVE", "PIER", "CLAM", "KELP", "PRAWN", "CABIN",
-        ],
-    },
-    // railway
-    Desk {
-        words: &[
-            "LOCOMOTIVE", "WHISTLE", "STATION", "ENGINE", "PLATFORM", "TUNNEL", "SIGNAL", "CARRIAGE", "TICKET", "BOILER", "STEAM", "PORTER",
-            "JUNCTION", "FREIGHT", "COAL", "TRESTLE", "LUGGAGE", "EXPRESS", "FIREMAN", "BRIDGE", "TIMETABLE", "PISTON", "RAILS", "CABOOSE",
-            "DEPOT", "SLEEPER", "CONDUCTOR", "RAILWAY", "FUNNEL", "FURNACE", "SIDING", "CROSSING", "TERMINUS", "TENDER", "COUPLING",
-            "BUFFER", "WAGON", "TRAVELLER", "SUITCASE", "DEPARTURE", "ARRIVAL", "LANTERN", "VIADUCT", "GUARD", "SMOKE", "CINDERS", "AXLE",
-            "BRAKES", "THROTTLE", "TRACKS", "COMMUTER", "LEVER", "INSPECTOR", "COMPARTMENT", "TRUNK", "SCHEDULE", "CORRIDOR", "SHOVEL",
-            "SWITCHMAN", "MAILBAG", "WAITER", "STOKER",
-            // little ones, to fill the corners
-            "RAIL", "SEAT", "TRAM", "LINE", "SIGN", "BELL", "SPUR", "GATE", "FARE", "CREW", "PASS", "SOOT",
-            "VALVE", "GAUGE", "LAMP", "BOLT", "RIVET", "BENCH",
-        ],
-    },
-    // heavens
-    Desk {
-        words: &[
-            "TELESCOPE", "COMET", "ECLIPSE", "PLANET", "SATURN", "ORBIT", "GALAXY", "CRATER", "METEOR", "NEBULA", "JUPITER", "MIDNIGHT",
-            "STARLIGHT", "LUNAR", "ZODIAC", "MERCURY", "TWILIGHT", "AURORA", "SOLSTICE", "VENUS", "COSMOS", "NEPTUNE", "EQUINOX", "GRAVITY",
-            "PULSAR", "ZENITH", "STARDUST", "UNIVERSE", "MOONBEAM", "SUNSPOT", "ORION", "ASTEROID", "SATELLITE", "PLUTO", "URANUS",
-            "COSMIC", "ROCKET", "CELESTIAL", "OBSERVE", "HEAVENS", "DARKNESS", "POLARIS", "GEMINI", "TAURUS", "SCORPIO", "PEGASUS", "LIBRA",
-            "AQUARIUS", "CRESCENT", "DAYBREAK", "SUNRISE", "SUNSET", "SKYLIGHT", "STARGAZER", "SUPERNOVA", "QUASAR", "LENS", "DOME",
-            "MIRROR", "SEXTANT", "ALMANAC", "HALO",
-            // little ones, to fill the corners
-            "STAR", "MOON", "MARS", "RING", "NOVA", "DUSK", "DAWN", "GLOW", "BEAM", "LYRA", "VEGA", "SPIN",
-            "VOID", "TIDE", "ARIES", "SOLAR", "NIGHT", "PHASE",
-        ],
-    },
-    // garden
-    Desk {
-        words: &[
-            "SUNFLOWER", "ORCHARD", "BLOSSOM", "TROWEL", "COMPOST", "HONEYBEE", "TRELLIS", "LAVENDER", "PETAL", "MARIGOLD", "ROSEMARY",
-            "SEEDLING", "HEDGE", "TULIP", "VIOLET", "BUTTERFLY", "GREENHOUSE", "THYME", "WHEELBARROW", "DAISY", "FOXGLOVE", "POLLEN",
-            "MEADOW", "PEONY", "RAKE", "SPADE", "GARDENER", "WATERING", "DAFFODIL", "SNOWDROP", "CROCUS", "LILAC", "JASMINE", "HYDRANGEA",
-            "PRIMROSE", "BUTTERCUP", "DANDELION", "LADYBIRD", "EARTHWORM", "SCARECROW", "VEGETABLE", "PUMPKIN", "CARROT", "RADISH",
-            "LETTUCE", "CABBAGE", "CUCUMBER", "RHUBARB", "PARSLEY", "BASIL", "MINT", "SAGE", "ACORN", "SHOVEL", "ROBIN", "SPARROW",
-            "HARVEST", "FERN", "FLOWERPOT", "GERANIUM", "BEGONIA", "SNAIL",
-            // little ones, to fill the corners
-            "ROSE", "LILY", "IRIS", "SEED", "SOIL", "WEED", "POND", "LEAF", "STEM", "VINE", "MOSS", "PEAR",
-            "PLUM", "BEAN", "ROOT", "HERB", "PATH", "SHED",
-        ],
-    },
-    // balloon
-    Desk {
-        words: &[
-            "BALLOON", "BASKET", "PILOT", "ALTITUDE", "BALLAST", "CLOUDS", "AVIATOR", "GOGGLES", "DESCENT", "VALLEY", "AIRSHIP",
-            "PROPELLER", "SILK", "GONDOLA", "PARACHUTE", "WINDSOCK", "BIPLANE", "ZEPPELIN", "HANGAR", "FLIGHT", "THERMAL", "GLIDER",
-            "COCKPIT", "TAILWIND", "LANDING", "SKYWARD", "FEATHER", "SOARING", "ASCENT", "AIRFIELD", "AEROPLANE", "RUNWAY", "COMPASS",
-            "TURBULENCE", "BREEZE", "HELIUM", "BURNER", "ROPES", "HORIZON", "SWALLOW", "FALCON", "EAGLE", "KITE", "ALBATROSS", "WINGSPAN",
-            "NAVIGATE", "LOOKOUT", "ADVENTURE", "HEADWIND", "WEATHER", "RAINBOW", "THUNDER", "SUNSHINE", "PASSENGER", "JOURNEY", "SANDBAGS",
-            "STEEPLE", "MEADOW", "VOLCANO", "DRIFTING", "HOVER", "TETHER",
-            // little ones, to fill the corners
-            "WIND", "WING", "SOAR", "GUST", "TAIL", "NOSE", "LIFT", "LOOP", "DIVE", "NEST", "SWAN", "HAWK",
-            "STORK", "HERON", "RADAR", "DRAG", "GALE", "MIST",
-        ],
-    },
-    // mountain
-    Desk {
-        words: &[
-            "SUMMIT", "GLACIER", "AVALANCHE", "SHERPA", "BLIZZARD", "LANTERN", "RUCKSACK", "CREVASSE", "EXPLORER", "SNOWSHOE", "ICICLE",
-            "RIDGE", "ALPINE", "CAMPFIRE", "MOUNTAIN", "BOULDER", "PINNACLE", "CLIMBER", "FROST", "GUIDE", "MITTENS", "PLATEAU", "SLEDGE",
-            "CANYON", "TENT", "ECHO", "SNOWFLAKE", "PEAK", "CAVERN", "GOGGLES", "HELMET", "CARABINER", "FOOTHOLD", "BOOTS", "COMPASS",
-            "TIMBER", "PINECONE", "EAGLE", "MARMOT", "CHALET", "VILLAGE", "WATERFALL", "SNOWBALL", "THERMOS", "BLANKET", "PORRIDGE",
-            "HIKING", "TREKKING", "ASCENT", "EXPEDITION", "PICKAXE", "SNOWDRIFT", "TOBOGGAN", "ICEBERG", "MORAINE", "TUNDRA", "WILDERNESS",
-            "SCARF", "WOLF", "BADGER", "RESCUE", "SUNRISE",
-            // little ones, to fill the corners
-            "SNOW", "HILL", "PINE", "CAVE", "ROPE", "ROCK", "GOAT", "TRAIL", "SLOPE", "LEDGE", "MIST", "BEAR",
-            "CRAG", "PASS", "STONE", "LAKE", "FLASK", "SLEET",
-        ],
-    },
-    // city
-    Desk {
-        words: &[
-            "SKYLINE", "BRIDGE", "AVENUE", "TAXICAB", "THEATRE", "LAMPPOST", "SUBWAY", "TOWER", "NEWSSTAND", "ELEVATOR", "TROLLEY",
-            "MARKET", "FOUNTAIN", "JAZZ", "PAVEMENT", "BAKERY", "CROWD", "MUSEUM", "PIGEON", "ROOFTOP", "BOULEVARD", "TELEGRAM", "STEEPLE",
-            "FERRY", "MAYOR", "NEON", "SIDEWALK", "STREETLAMP", "CATHEDRAL", "TRAMWAY", "RIVERSIDE", "HOTEL", "CINEMA", "ORCHESTRA",
-            "GALLERY", "LIBRARY", "NEWSPAPER", "REPORTER", "DETECTIVE", "BANKER", "BARBER", "FLORIST", "ALLEYWAY", "SKYSCRAPER", "PLAZA",
-            "PARADE", "TRUMPET", "SAXOPHONE", "SPOTLIGHT", "NIGHTFALL", "CROSSWALK", "DELIVERY", "BICYCLE", "TENEMENT", "WAREHOUSE",
-            "DOORMAN", "STAIRWELL", "CHIMNEY", "BUSKER", "CAFE", "POSTBOX", "TICKETS",
-            // little ones, to fill the corners
-            "SHOP", "PARK", "LAMP", "TRAM", "ROAD", "LANE", "CLUB", "FLAT", "DOOR", "SIGN", "BELL", "CURB",
-            "ARCH", "LIFT", "DOME", "CLOCK", "HORN", "STREET",
-        ],
-    },
-    // tea
-    Desk {
-        words: &[
-            "TEAPOT", "SAUCER", "BISCUIT", "KETTLE", "MARMALADE", "SUGAR", "CRUMPET", "HONEY", "TEASPOON", "NAPKIN", "CINNAMON", "SCONE",
-            "LEMON", "PORCELAIN", "BUTTER", "GINGER", "CUSTARD", "PANTRY", "VANILLA", "WAFFLE", "CREAM", "TOAST", "RASPBERRY", "DOILY",
-            "PASTRY", "NUTMEG", "COOKIE", "MUFFIN", "CRUMBS", "TRAY", "STRAWBERRY", "PANCAKE", "SYRUP", "CHOCOLATE", "ALMOND", "WALNUT",
-            "SULTANA", "GINGERBREAD", "SPONGE", "ICING", "CUPCAKE", "RECIPE", "APRON", "OVEN", "WHISK", "SPOONFUL", "PITCHER", "TEACUP",
-            "STRAINER", "SPICE", "BREAKFAST", "CHAMOMILE", "EARTHENWARE", "COCOA", "MERINGUE", "FLAPJACK", "TRIFLE", "JELLY", "PUDDING",
-            "BLUEBERRY", "CARAMEL", "TABLECLOTH",
-            // little ones, to fill the corners
-            "CAKE", "MILK", "PLATE", "SPOON", "BREW", "MINT", "PEEL", "DATE", "FORK", "BOWL", "LOAF", "TART",
-            "LEAF", "LUMP", "STEAM", "STIR", "SALT", "PLUM",
-        ],
-    },
-];
 
 #[cfg(test)]
 mod tests {
@@ -149,32 +101,40 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn word_lists_are_sound() {
-        for d in &DESKS {
-            assert!(d.words.len() >= 74, "{}", d.words.len());
-            assert_eq!(d.words.iter().collect::<HashSet<_>>().len(), d.words.len());
-            assert!(d.words.iter().all(|w| (4..=12).contains(&w.len()) && w.bytes().all(|c| c.is_ascii_uppercase())));
-        }
-    }
-
-    #[test]
-    fn missing_words_are_sound() {
-        for (d, s) in DESKS.iter().zip(&SECRETS) {
-            assert_eq!(s.iter().map(|s| s.0).collect::<HashSet<_>>().len(), s.len());
-            for (w, hint) in s.iter() {
-                assert!((5..=10).contains(&w.len()) && w.bytes().all(|c| c.is_ascii_uppercase()) && !d.words.contains(w), "{w}");
+    fn themes_are_sound() {
+        let (mut names, mut told) = (HashSet::new(), HashSet::new());
+        for t in themes() {
+            assert!(names.insert(t.name) && t.name.len() <= 20 && t.plate < 8, "{}", t.name);
+            assert!(t.words.len() >= 74, "{}: {} words", t.name, t.words.len());
+            assert_eq!(t.words.iter().collect::<HashSet<_>>().len(), t.words.len(), "{}", t.name);
+            for w in &t.words {
+                let back: String = w.chars().rev().collect();
+                assert!((4..=12).contains(&w.len()) && w.bytes().all(|c| c.is_ascii_uppercase()) && back != *w, "{}: {w}", t.name);
+            }
+            for (w, hint) in &t.secrets {
+                assert!(told.insert(*w), "{w} is in two themes");
+                assert!((5..=10).contains(&w.len()) && w.bytes().all(|c| c.is_ascii_uppercase()) && !t.words.contains(w), "{w}");
                 assert!((8..=58).contains(&hint.len()) && hint.is_ascii() && !hint.to_uppercase().contains(w), "{w}: {hint}");
             }
-            for lens in [5..=7, 7..=9, 8..=10] {
-                assert!(s.iter().filter(|s| lens.contains(&s.0.len())).count() >= 7);
+            for l in &LEVELS {
+                let n = t.secrets.iter().filter(|s| (l.secret.0..=l.secret.1).contains(&s.0.len())).count();
+                assert!(n >= 5, "{}: only {n} missing words for {}", t.name, l.name);
             }
         }
+        assert!(names.len() >= 100 && told.len() >= 2500);
     }
 
     #[test]
-    fn recent_words_rest() {
-        let recent: Vec<String> = DESKS[0].words[..20].iter().map(|s| s.to_string()).collect();
+    fn seen_things_rest() {
+        let recent: Vec<String> = themes()[0].words[..20].iter().map(|s| s.to_string()).collect();
         let pool = word_pool(0, &recent, 5);
-        assert!(pool.len() == DESKS[0].words.len() && pool[..40].iter().all(|w| !recent.contains(w)));
+        assert!(pool.len() == 64 && pool.iter().all(|w| !recent.contains(w)));
+        let mut seen = vec![];
+        for i in 0..400 {
+            let t = next_theme(&seen, 0, &[], i * 77);
+            let rest = seen.iter().rev().position(|s| *s == t).unwrap_or(999);
+            assert!(rest >= themes().len() / 2 - 12, "a theme came back after {rest}");
+            seen.push(t);
+        }
     }
 }

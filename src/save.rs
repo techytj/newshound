@@ -38,8 +38,10 @@ pub struct Save {
     pub level: usize,
     pub issue: u32,
     pub muted: bool,
-    /// words used lately, oldest first, so new puzzles can rest them
+    /// every word and missing word seen, and every theme, the latest last, so that new
+    /// puzzles can rest them
     pub recent: Vec<String>,
+    pub themes: Vec<usize>,
 }
 
 impl Save {

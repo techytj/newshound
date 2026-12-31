@@ -7,6 +7,9 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 MQ=$(ls -d "$HOME"/.cargo/registry/src/*/macroquad-$(sed -n '/^name = "macroquad"$/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock) | head -1)
+# (this copy may go on a public site: leave the names of folders on this computer out of it.
+# RUSTFLAGS takes the place of the flags in .cargo/config.toml, so those are repeated here)
+export RUSTFLAGS="-C link-arg=--allow-undefined -C target-feature=+simd128 --remap-path-prefix=$HOME=/build"
 CARGO_TARGET_DIR=target/wasm cargo build --release --locked --target wasm32-unknown-unknown
 O=target/web; rm -rf $O; mkdir -p $O dist
 cp target/wasm/wasm32-unknown-unknown/release/newshound.wasm "$MQ/js/mq_js_bundle.js" packaging/web/{index.html,newshound.js,sw.js,manifest.webmanifest} assets/OFL-*.txt $O/
