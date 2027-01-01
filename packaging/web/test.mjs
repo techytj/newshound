@@ -85,6 +85,11 @@ const browser = async (name) => {
       return JSON.parse(await b.ev(`(async()=>{const i=new Image();i.src="data:image/png;base64,${png}";await i.decode();const c=document.createElement("canvas");c.width=i.width;c.height=i.height;const x=c.getContext("2d");x.drawImage(i,0,0);const k=i.width/innerWidth;
         return JSON.stringify(${JSON.stringify(at)}.map(([X,Y,S])=>{const t=[];for(const a of[-1,1])for(const b of[-1,1]){const d=x.getImageData((X+a*S*.40)*k-2,(Y+b*S*.40)*k-2,4,4).data;for(let q=0;q<d.length;q+=4)t.push(d[q+2])}t.sort((a,b)=>a-b);return t[t.length>>1]}))})()`));
     },
+    // how much of the screen is the red of the pencil
+    async red() {
+      const png = (await send("Page.captureScreenshot")).data;
+      return b.ev(`(async()=>{const i=new Image();i.src="data:image/png;base64,${png}";await i.decode();const c=document.createElement("canvas");c.width=i.width;c.height=i.height;const x=c.getContext("2d");x.drawImage(i,0,0);const d=x.getImageData(0,0,c.width,c.height).data;let n=0;for(let q=0;q<d.length;q+=4)if(d[q]>140&&d[q+1]<80&&d[q+2]<80)n++;return n})()`);
+    },
     kept: () => until(() => b.ev("document.getElementById('glcanvas').dataset.kept")),
     async key(code, key) { for (const type of ["keyDown", "keyUp"]) { await send("Input.dispatchKeyEvent", { type, code, key, windowsVirtualKeyCode: key.length > 1 ? 13 : key.toUpperCase().charCodeAt(0) }); await sleep(120); } },
     state: () => b.ev("document.getElementById('glcanvas').dataset.update"),
@@ -185,6 +190,22 @@ const tests = {
     is("the daily ones are left alone", await save("slots.map(q=>q&&q.issue).join()"), daily);
     await tap(199, 750); is("back to the evening", await until(() => save("level")), 1);
     await b.hour(9); await b.open(s.url); await sleep(1500); is("next morning", await until(async () => (await save("level")) === 0 ? "morning" : 0), "morning"); is("the evening one is kept", await save("slots[1].grid.length"), 100);
+  },
+  // the pencil stands in for a mouse: a finger, or the page settling to a new size, must never bring it out
+  async "no pencil without a mouse"(b, s, is) {
+    const touch = (type, x, y) => b.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+    const mouse = (x, y) => b.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    const resize = async () => { await b.size(820, 1100); await sleep(900); await b.size(820, 1180); await sleep(1200); };
+    is("opens", await b.open(s.url), "v1"); await sleep(2500);
+    const bare = await b.red(), out = async () => (await b.red()) - bare > 400;
+    await resize(); is("new size", await out(), false);
+    await mouse(300, 800); await sleep(900); is("one stray mouse event", await out(), false);
+    await resize(); is("new size after it", await out(), false);
+    await touch("touchStart", 12, 700); await sleep(200); await touch("touchEnd"); await sleep(900); is("a tap", await out(), false);
+    await resize(); is("new size after a tap", await out(), false); await b.shot("pencil-none");
+    for (let k = 0; k < 12; k++) { await mouse(300 + k * 5, 700 + k * 5); await sleep(80); }
+    await sleep(600); is("a real mouse", await out(), true); await b.shot("pencil-mouse");
+    await touch("touchStart", 12, 700); await sleep(200); await touch("touchEnd"); await sleep(900); is("a finger again", await out(), false);
   },
   async "the missing word"(b, s, is) {
     const slot = {"seed":1798734061449686,"theme":0,"issue":1,"grid":"GPLHCWBCNTARIDAAHUSRNAGERMBAEEGWHCAOMIREPNTKELPONFLSHIPWRECKAPORTHOLEKNAUFOGHORNKTSCOMPASSILECAPTAIN","words":[["CABIN",[4,0],[8,4]],["CAPTAIN",[3,9],[9,9]],["COMPASS",[3,8],[9,8]],["CRAB",[3,3],[6,0]],["DECK",[3,1],[3,4]],["FOGHORN",[3,7],[9,7]],["GANGPLANK",[0,0],[0,8]],["HAMMOCK",[3,0],[9,6]],["KELP",[3,4],[6,4]],["LIGHTHOUSE",[2,0],[2,9]],["MAST",[6,3],[9,0]],["PIER",[6,4],[9,1]],["PORTHOLE",[1,6],[8,6]],["PRAWN",[1,0],[1,4]],["REEF",[9,1],[9,4]],["ROPE",[4,2],[7,5]],["SHIPWRECK",[1,5],[9,5]],["WHARF",[5,0],[9,4]]],"secret":"NAUTICAL","found":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17],"clues":[],"secs":40};

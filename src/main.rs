@@ -1325,6 +1325,8 @@ async fn run() {
     let (mut rung, mut banged, mut blown) = (0usize, 0usize, false);
     let mut wood: Option<RenderTarget> = None;
     let mut finger = platform::HANDHELD;
+    // where the pointer was, in the screen's own dots, and how often it has moved since a finger
+    let (mut spot, mut nudges) = (mouse_position(), 0);
 
     loop {
         let now = get_time();
@@ -1375,10 +1377,17 @@ async fn run() {
             i.pos = cell_mid(&l, g.puzzle.size, if first { w.a } else { w.b }) + o;
             (i.pressed, i.down) = (first, true);
         }
+        // On a phone or tablet the pencil waits for a mouse that keeps moving. A browser can send
+        // one stray mouse event, and mouse_delta_position() also changes when the page is resized.
+        let moved = (mx, my) != spot;
+        spot = (mx, my);
         if !touches().is_empty() {
-            finger = true;
-        } else if !platform::HANDHELD || mouse_delta_position().length() > 0.0 && !i.released {
-            finger = false;
+            (finger, nudges) = (true, 0);
+        } else {
+            nudges += (moved && !i.released) as u32;
+            if !platform::HANDHELD || nudges > 3 {
+                finger = false;
+            }
         }
         if arg("--finger").is_some() {
             finger = true;
